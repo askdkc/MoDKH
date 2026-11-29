@@ -416,7 +416,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
   let sessionSkills: SkillContext | undefined;
   /** /pstack on keeps the pstack workflow in every turn, regardless of keywords. */
   let pstackEnabled = config.pstack === true;
-  let lastInputTokens: number | undefined;
+  let lastContextTokens: number | undefined;
   let contextWindow: number | undefined;
   let nextMetadataRead = 0;
   let failedCompaction: { model: Model; from: number; eligibleBytes: number } | undefined;
@@ -425,9 +425,25 @@ export async function runChat(opts: ChatOptions): Promise<void> {
     if (!next) return false;
     session.persistFrom(0);
     session.recordCompaction(next, 0);
-    lastInputTokens = undefined;
+    lastContextTokens = undefined;
     failedCompaction = undefined;
     return true;
+  };
+  const recoveryWorkStart = (afterOverflow: boolean) => {
+    // An older session may already contain a rejected "continue" after the
+    // interrupted call. Keep its owning request and all later user updates.
+    const history = session.messages;
+    let latest = lastRequestIndex(history);
+    if (afterOverflow) {
+      const receipt = history.findLastIndex(m => m.role === 'tool');
+      const batch = history[receipt];
+      if (receipt < latest && batch?.role === 'tool' && batch.results.some(r => r.status === 'not-executed')
+        && !history.slice(receipt + 1).some(m => m.role === 'assistant' && (m.content || m.toolCalls?.length))) {
+        latest = lastRequestIndex(history.slice(0, receipt));
+      }
+    }
+    const state = session.compaction;
+    return state && latest < state.from ? state.workFrom ?? state.continueFrom ?? latest : latest;
   };
   const workspaceCheckConfig = parseWorkspaceVerification(config.workspaceVerification);
   if (config.workspaceVerification !== undefined && !workspaceCheckConfig) ui.write('(workspaceVerification の設定が不正です。固定検証は実行しません)\n');
@@ -447,6 +463,20 @@ export async function runChat(opts: ChatOptions): Promise<void> {
     ui.setTurnToolCount?.(turnToolCount);
     // Interactive PDF submissions are already visible while their pages are prepared.
     if (typeof submission === 'string' && (!documentText || !ui.interactive)) ui.write(`\n▶ You: ${input}${images.length ? ` [画像${images.length}枚]` : ''}\n`, 'user');
+    // A length stop can fill the window inside a single tool turn. Build the
+    // checkpoint before the next user message changes the active task boundary.
+    if (typeof submission === 'string' && session.status === 'error'
+      && (session.lastError === 'モデル応答は未完了: length' || isContextLimitError(session.lastError))
+      && configuredAutoBytes !== 0
+      && activeModel && !/^(fixed|hermes)\//.test(activeModel.id)) {
+      const start = recoveryWorkStart(isContextLimitError(session.lastError));
+      const next = start >= 0 && compactToolWork(session.messages, session.compaction, start);
+      if (next) {
+        session.recordCompaction(next, 0);
+        lastContextTokens = undefined;
+        ui.write('(中断した応答までの履歴を圧縮しました。作業を続けます)\n');
+      }
+    }
     session.setStatus('active');
     if (typeof submission === 'string') session.append({ role: 'user', content: documentText ? input + '\n\n' + documentText : input, ...(images.length ? { images } : {}), ...(pdfs.length ? { pdfs } : {}) });
     activeUserRequest = direct ? undefined : input;
@@ -551,7 +581,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
           ui.setActivity?.('モデルへの再接続を待機中… Ctrl+Cで中止');
         },
         onModelRequest: () => {
-          lastInputTokens = undefined;
+          lastContextTokens = undefined;
           ui.setActivity?.(`モデル応答を待機中（${++requests}回目）… Ctrl+Cで中止`);
           if (memoryText !== null && !supplied) {
             auditMemory({ stage: 'supplied' });
@@ -559,7 +589,8 @@ export async function runChat(opts: ChatOptions): Promise<void> {
           }
         },
         onUsage: (reported: TokenUsage) => {
-          lastInputTokens = positiveTokenCount(reported.input);
+          const input = positiveTokenCount(reported.input);
+          lastContextTokens = input === undefined ? undefined : input + (positiveTokenCount(reported.output) ?? 0);
           onUsage(reported);
         },
         onModelActivity: (stage: Extract<ModelEvent, { type: 'activity' }>['stage'], toolName?: string) => {
@@ -627,7 +658,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
         if (next) {
           checkpoint();
           session.recordCompaction(next, 0);
-          lastInputTokens = undefined;
+          lastContextTokens = undefined;
           reportAt = reviewed?.ready && !followups.length ? next.from : undefined;
           ui.write(reportAt === undefined ? '(履歴を圧縮しました。ツールを使って作業を続けます)\n'
             : '(依頼された確認がそろいました。結果をまとめます)\n');
@@ -669,7 +700,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
         ...(canAutoCompact ? { autoCompact: async (outgoing) => {
           if ((!plan || attemptedCompaction) && !usedTools) return;
           if (configuredAutoBytes === undefined) {
-            if (lastInputTokens === undefined) return;
+            if (lastContextTokens === undefined) return;
             contextWindow ??= positiveTokenCount(config.modelContextWindows?.[activeModel.id]);
             if (!contextWindow && Date.now() >= nextMetadataRead) {
               nextMetadataRead = Date.now() + 300_000;
@@ -677,7 +708,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
               contextWindow = await readContextWindow(activeModel.id, connectionBaseUrl,
                 connectionKey(provider, connectionBaseUrl), ac.signal);
             }
-            if (!contextWindow || lastInputTokens < contextWindow * 0.75 || ac.signal.aborted) return;
+            if (!contextWindow || lastContextTokens < contextWindow * 0.75 || ac.signal.aborted) return;
           }
           const before = estimateRequestBytes(outgoing);
           if (configuredAutoBytes !== undefined && before < configuredAutoBytes) return;
@@ -809,7 +840,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
         connectionKey(provider, baseUrl), { timeoutMs });
       session.setConnection(ref, baseUrl);
       model = nextModel;
-      lastInputTokens = undefined;
+      lastContextTokens = undefined;
       contextWindow = undefined;
       nextMetadataRead = 0;
       failedCompaction = undefined;
@@ -935,8 +966,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
       const overflow = session.status === 'error' && isContextLimitError(session.lastError);
       const recover = configuredAutoBytes !== 0 && (legacyPause || overflow || (pending && (session.status === 'active' || session.status === 'error')));
       if (args['saved-results'] || (recover && !await ui.hasQueuedInput?.())) {
-        const latestRequest = lastRequestIndex(session.messages);
-        const start = state && latestRequest < state.from ? state.workFrom ?? state.continueFrom ?? latestRequest : latestRequest;
+        const start = recoveryWorkStart(overflow);
         if (canDeliver && session.lastError !== WORKFLOW_COMPACT_PAUSE && start >= 0 && session.messages.some(m => m.role === 'tool')) {
           releaseReportWriter = await session.claimReportWriter();
           try {
@@ -950,6 +980,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
               const next = compactToolWork(session.messages, state, start);
               if (next) session.recordCompaction(next, 0);
               if (next && session.unknownToolResults().length === 0) {
+                ui.write('履歴を圧縮して作業を再開しました。\n');
                 await runTurn({ workFrom: start }, model);
               } else ui.write('作業の依頼と履歴を読み込みました。続きの指示を入力してください。\n');
             } else if ((pending && session.reportDraft && session.status !== 'complete') || (model && !/^(fixed|hermes)\//.test(model.id))) {
@@ -966,7 +997,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
           } finally { await releaseReport(); }
         } else if (args['saved-results']) throw new Error('このセッションの保存済み結果を現在の接続・権限で仕上げることはできません');
         else if (overflow) saveLocalCompaction();
-      } else if (recover && overflow && !pending) saveLocalCompaction();
+      }
     }
     if (!ui.interactive) {
       ui.write('/connect で認証、/models [検索語] でモデル選択、/agents で子の一覧、/exit で終了\n');
@@ -975,7 +1006,13 @@ export async function runChat(opts: ChatOptions): Promise<void> {
         : '入力してください (/exit で終了):\n');
     }
     for (;;) {
-      const input = await lines.next();
+      // Cooked terminals and recording wrappers can deliver SIGINT as a signal.
+      const idle = new AbortController();
+      const exit = () => { process.exitCode = 130; idle.abort(); };
+      process.once('SIGINT', exit);
+      let input: string | null;
+      try { input = await lines.next(idle.signal); }
+      finally { process.off('SIGINT', exit); }
       if (input === null) break;
       // Multiline pasted code is a prompt, not an executable slash command.
       const line = input.includes('\n') ? '' : input.trim();
@@ -1263,7 +1300,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
   // EOF は目標達成の証拠ではない。直近の状態を維持する。
   saveWorkspaceRecord();
   ui.close();
-  process.stdout.write(`セッション ${session.id} を終了しました(状態: ${session.status})\n`);
+  process.stdout.write(`セッション ${session.id} を終了しました(状態: ${session.status})\n元の作業ディレクトリで再開: modkh --resume ${session.id}\n`);
   } finally {
     try { await closeProjectMcp?.(); }
     finally { ui.close(); }

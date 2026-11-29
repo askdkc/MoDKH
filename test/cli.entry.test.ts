@@ -1,5 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 import { parseInvocation } from '../src/index.ts';
 
@@ -36,4 +41,26 @@ test('--apikey accepts separate and attached values and rejects missing keys', (
   for (const args of [['--apikey'], ['--apikey', '--model', 'local-llm/m'], ['--apikey=']]) {
     assert.throws(() => parseInvocation(args), /--apikey/);
   }
+});
+
+test('macOS holds an idle sleep assertion for the lifetime of a modkh session', { skip: process.platform !== 'darwin' }, async t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'modkh-sleep-'));
+  const entry = process.env.MODKH_TEST_ENTRY ?? new URL('../src/index.ts', import.meta.url).pathname;
+  const cli = spawn(process.execPath, [entry, '--model', 'fixed/scripted'], {
+    cwd: root, env: { ...process.env, MODKH_HOME: root, MODKH_PLAIN: '1', MODKH_AGENTICREPLAY: '0' },
+    stdio: ['pipe', 'ignore', 'ignore'], timeout: 20_000,
+  });
+  const closed = once(cli, 'close');
+  t.after(async () => {
+    cli.kill('SIGKILL');
+    await closed;
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const assertion = new RegExp(`\\(caffeinate\\):[^\\n]*PreventUserIdleSystemSleep[^\\n]*\\n\\s*Details:[^\\n]*Process ID ${cli.pid}\\b`);
+  const assertions = () => execFileSync('/usr/bin/pmset', ['-g', 'assertions'], { encoding: 'utf8' });
+  await t.waitFor(() => assert.match(assertions(), assertion), { timeout: 8000 });
+  cli.stdin.end('/exit\n');
+  assert.equal((await closed)[0], 0);
+  await t.waitFor(() => assert.doesNotMatch(assertions(), assertion), { timeout: 8000 });
 });

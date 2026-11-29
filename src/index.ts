@@ -2,6 +2,7 @@
 // modkh — MoDKH (Mixture of DKH)
 
 import fs from 'node:fs';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { APP_VERSION } from './version.ts';
 
@@ -145,6 +146,16 @@ async function dispatch(cmd: string, args: Record<string, string | undefined>, a
         if (diagnostic) process.stderr.write(diagnostic);
         return;
       }
+    }
+    // The recorder wrapper returns above. Watch the actual CLI PID, even if it is killed.
+    if (process.platform === 'darwin') {
+      const helper = spawn('/usr/bin/caffeinate', ['-i', '-w', String(process.pid)], {
+        detached: true, stdio: ['ignore', 'ignore', 'inherit'],
+      });
+      helper.once('error', error => process.stderr.write(`自動スリープを抑止できません: ${error.message}\n`));
+      helper.unref();
+    }
+    if (cmd === 'chat') {
       const { runChat } = await import('./cli/chat.ts');
       await runChat({ args });
       return;

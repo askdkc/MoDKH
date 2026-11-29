@@ -113,10 +113,11 @@ test('/models can search the cloud-only namespace', async () => {
 });
 
 test('/connect は認証先を案内し、キャンセルできる', async () => {
-  const { stdout } = await chat('/connect\n\n/exit\n');
+  const { stdout, session } = await chat('/connect\n\n/exit\n');
   assert.match(stdout, /chatgpt/);
   assert.match(stdout, /認証先/);
-  assert.match(stdout, /終了しました/);
+  const { id } = JSON.parse(session.split('\n')[0]!);
+  assert.ok(stdout.trimEnd().endsWith('modkh --resume ' + id));
 });
 
 // Resolve dependencies from the CLI under test, including an isolated tarball installation.

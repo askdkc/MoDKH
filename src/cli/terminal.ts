@@ -1111,7 +1111,7 @@ export class TerminalUI implements ChatTerminal {
     }
     if (key.ctrl && key.name === 'c') {
       this.clipboardTask?.abort(); this.clipboardTask = undefined; this.inputNotice = '';
-      if (process.listenerCount('SIGINT') > 0) process.emit('SIGINT');
+      if (!this.pending?.composer && process.listenerCount('SIGINT') > 0) process.emit('SIGINT');
       else if (this.pending?.choices || this.text || this.images.length) {
         if (this.pending?.choices) this.pending.finish(null);
         else { this.recalledIndex = undefined; this.text = ''; this.cursor = 0; this.images = []; this.render(); }

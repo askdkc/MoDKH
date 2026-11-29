@@ -86,7 +86,7 @@ for (const mode of ['success', 'disabled', 'failure', 'small-window', 'large-win
           created: 1, model: 'fake', choices: [choice] })}\n\n`);
       }
       if (mode !== 'missing-usage') {
-        const tokens = mode === 'latest-usage' && requests.length <= 2 ? 7499 : 7500;
+        const tokens = mode === 'latest-usage' && requests.length <= 2 ? 7498 : 7499;
         res.write('data: ' + JSON.stringify({ id: 'compact-test', model, choices: [], usage: {
           prompt_tokens: tokens, completion_tokens: 1, total_tokens: tokens + 1,
         } }) + '\n\n');

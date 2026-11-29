@@ -275,6 +275,7 @@ test('public CLI terminal path: logo → completion → model providers → conn
     const sessions = fs.readdirSync(path.join(home, 'sessions'));
     assert.equal(sessions.length, 3);
     const journal = sessions.map(file => fs.readFileSync(path.join(home, 'sessions', file), 'utf8')).find(text => text.includes('cloud hello'))!;
+    assert.ok(output.includes('modkh --resume ' + JSON.parse(journal.split('\n')[0]!).id));
     const messages = journal.trim().split('\n').map(line => JSON.parse(line)).filter(row => row.type === 'message');
     assert.deepEqual(messages.filter(row => row.message.role === 'user').map(row => row.message.content),
       ['こんにちは', 'inspect-source', 'inspect-test', 'browse-check', 'slow', 'slow', 'delegate', '追加の依頼', 'delegate-stop', 'cloud hello', 'local again']);
@@ -293,3 +294,27 @@ test('public CLI terminal path: logo → completion → model providers → conn
     fs.rmSync(browseBin, { recursive: true, force: true });
   }
 });
+
+for (const plain of [false, true]) {
+  test('idle Ctrl+C prints the saved session ID in ' + (plain ? 'line mode' : 'the TUI'), async t => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-exit-'));
+    const child = spawn(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`, entry], {
+      cwd: home, env: { ...process.env, MODKH_HOME: home, MODKH_PLAIN: plain ? '1' : '0', TERM: 'xterm-256color', MODKH_AGENTICREPLAY: '0' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    t.after(() => { child.kill(); fs.rmSync(home, { recursive: true, force: true }); });
+    let output = '', sent = false;
+    child.stdout.setEncoding('utf8').on('data', chunk => {
+      output += chunk;
+      if (!sent && output.includes(plain ? '入力してください' : '何を調べますか')) {
+        sent = true;
+        if (plain) child.kill('SIGINT');
+        else child.stdin.write('\x03');
+      }
+    });
+    const [code] = await once(child, 'close', { signal: AbortSignal.timeout(10000) });
+    assert.equal(code, plain ? 130 : 0);
+    const [journal] = fs.readdirSync(path.join(home, 'sessions'));
+    assert.ok(output.trimEnd().endsWith('modkh --resume ' + path.basename(journal!, '.jsonl')));
+  });
+}
