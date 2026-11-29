@@ -330,9 +330,9 @@ exec node "$REPLAY_DRIVER" "$@"
   assert.match(stderr, /run_sig000001/);
 });
 
-test('a host outside the recorded set is named once, and the connection still works', {
+test('a host outside the recorded set is named once unless the connection is forwarded', {
   skip: process.platform === 'win32', timeout: 30_000,
-}, async t => {
+}, t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-replay-scope-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const runId = 'run_scope00001';
@@ -347,44 +347,34 @@ test('a host outside the recorded set is named once, and the connection still wo
   fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({
     run_id: runId, capture: { status: 'incomplete', issues: ['unobserved_tunnel_body'], requests: 1, responses: 1 },
   }));
-  fs.writeFileSync(path.join(root, 'driver.cjs'), `
-const fs = require('node:fs');
-const path = require('node:path');
-const runDir = ${JSON.stringify(dir)};
-const child = require('node:child_process').spawn(process.argv[2], process.argv.slice(3), {
-  stdio: 'inherit', env: { ...process.env, AGENTICREPLAY_TLS_CA: path.join(runDir, 'tls', 'ca.crt') },
-});
-child.on('close', () => process.exit(2));
-`);
   fs.writeFileSync(path.join(root, 'agenticreplay'), `#!/bin/sh
 if [ "$1" = version ]; then echo 0.1.25; exit 0; fi
 while [ "$1" != -- ]; do shift; done
 shift
-exec node "$REPLAY_DRIVER" "$@"
+AGENTICREPLAY_TLS_CA="$REPLAY_TEST_CA" exec "$@"
 `, { mode: 0o700 });
   const env: NodeJS.ProcessEnv = {
     ...process.env, PATH: `${root}${path.delimiter}${process.env.PATH ?? ''}`,
-    MODKH_HOME: root, MODKH_PLAIN: '1', MODKH_AGENTICREPLAY: '1', REPLAY_DRIVER: path.join(root, 'driver.cjs'),
+    MODKH_HOME: root, MODKH_PLAIN: '1', MODKH_AGENTICREPLAY: '1', REPLAY_TEST_CA: path.join(dir, 'tls', 'ca.crt'),
   };
   delete env.AGENTICREPLAY_TLS_CA;
   delete env.AGENTICREPLAY_PROXY_URL;
-  const child = spawn(process.execPath, [entry, '--model', 'fixed/scripted'], { cwd: root, env });
-  let output = '';
-  child.stdout.on('data', data => { output += data; });
-  child.stderr.on('data', data => { output += data; });
-  await new Promise<void>(resolve => setTimeout(resolve, 400));
-  // Two switches: one to a host the run decrypts, one outside it.
-  child.stdin.write('/connect compatible/inside --base-url https://api.deepseek.com/v1\n');
-  child.stdin.write('/connect compatible/outside --base-url https://models.other.test/v1\n');
-  child.stdin.end('/exit\n');
-  await new Promise<void>((resolve, reject) => {
-    child.once('error', reject);
-    child.once('close', () => resolve());
-  });
-  assert.match(output, /接続しました: compatible\/outside/, 'a host outside the set still connects');
-  assert.equal((output.match(/記録対象外/g) ?? []).length, 1, `named once: ${output}`);
-  assert.match(output, /models\.other\.test は記録対象外/);
-  assert.doesNotMatch(output, /api\.deepseek\.com は記録対象外/, 'a decrypted host is not reported');
+  const input = '/connect compatible/inside --base-url https://api.deepseek.com/v1\n'
+    + '/connect compatible/outside --base-url https://models.other.test/v1\n/exit\n';
+  // /connect selects the route without sending a request, so no proxy listener is required.
+  for (const proxy of ['', 'http://127.0.0.1:18080']) {
+    const result = spawnSync(process.execPath, [entry, '--model', 'fixed/scripted'], {
+      cwd: root, env: { ...env, HTTPS_PROXY: proxy, https_proxy: proxy }, input, encoding: 'utf8', timeout: 15_000,
+    });
+    const output = result.stdout + result.stderr;
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, output);
+    assert.match(output, /接続しました: compatible\/inside/);
+    assert.match(output, /接続しました: compatible\/outside/);
+    assert.doesNotMatch(output, /api\.deepseek\.com は記録対象外/);
+    assert.equal((output.match(/記録対象外/g) ?? []).length, proxy ? 0 : 1, output);
+    if (!proxy) assert.match(output, /models\.other\.test は記録対象外/);
+  }
 });
 
 test('AgenticReplay records local HTTP model calls after switching providers', {
