@@ -8,7 +8,6 @@ Node.js（[対応バージョン](package.json)）とnpmを用意し、リポジ
 
 ```sh
 npm ci
-npm run build
 archive=$(npm pack --silent)
 npm install -g "./$archive"
 ```
