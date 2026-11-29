@@ -7,7 +7,7 @@ import { modelInstructions } from '../model/harness-profile.ts';
 import { isUserRequest } from './types.ts';
 import type { AgentMessage, Model, ModelEvent, ProviderContinuation, TokenUsage, Tool, ToolCall, ToolResult, ToolSpec } from './types.ts';
 import { ToolRegistry } from '../tools/registry.ts';
-import { staleBrowseRef } from '../tools/browse.ts';
+import { refusedLocalNavigation, staleBrowseRef } from '../tools/browse.ts';
 import { editFileTool } from '../tools/edit.ts';
 import { readFileTool, readPageKey } from '../tools/files.ts';
 import { fetchUrlTool } from '../tools/web.ts';
@@ -128,9 +128,14 @@ function isReasoningRetry(message?: AgentMessage): boolean {
   return message?.role === 'user' && message.origin === 'host' && message.content === reasoningRetryNotice;
 }
 
+function unresolvedNotice(id: string): string {
+  return `前回要求(${id})が結果不明で、同一操作または別操作と確認できない。新しいIDでも再送せず状態を確認する`;
+}
+
 /** Call IDs belong to this conversation, not a global registry or another repository. */
 function previousCalls(messages: AgentMessage[]): Map<string, { call: ToolCall; result?: ToolResult }> {
   const ledger = new Map<string, { call: ToolCall; result?: ToolResult }>();
+  const refused = new Set<string>();
   for (const message of messages) {
     if (message.role === 'assistant') {
       for (const call of message.toolCalls ?? []) {
@@ -139,7 +144,21 @@ function previousCalls(messages: AgentMessage[]): Map<string, { call: ToolCall; 
     } else if (message.role === 'tool') {
       for (const result of message.results) {
         const entry = ledger.get(result.callId);
-        if (entry && !entry.result) entry.result = result;
+        if (!entry || entry.result) continue;
+        entry.result = result;
+        // Older sessions stored definitive connection refusals and suppressed retries as unknown.
+        // Reinterpret those receipts for replay matching only. Keep the saved transcript intact.
+        if (entry.call.name !== 'browse' || result.status !== 'unknown') continue;
+        if (refusedLocalNavigation(entry.call.args, result.output)) {
+          refused.add(entry.call.id);
+          entry.result = { ...result, status: 'error' };
+        } else {
+          const source = /^前回要求\(([^)]+)\)/.exec(result.output)?.[1];
+          if (source && refused.has(source) && result.output === unresolvedNotice(source)) {
+            refused.add(entry.call.id);
+            entry.result = { ...result, status: 'not-executed' };
+          }
+        }
       }
     }
   }
@@ -585,7 +604,7 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
       } else if (unresolved) {
         candidate?.emit('not-executed', 'prior_unknown');
         result = { callId: call.id, name: call.name, status: 'unknown',
-          output: `前回要求(${unresolved.call.id})が結果不明で、同一操作または別操作と確認できない。新しいIDでも再送せず状態を確認する` };
+          output: unresolvedNotice(unresolved.call.id) };
       } else if (completed) {
         candidate?.emit('not-executed', 'recovery_blocked');
         result = { callId: call.id, name: call.name, status: 'not-executed',

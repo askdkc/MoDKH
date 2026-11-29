@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { ToolError, type Tool } from '../agent/types.ts';
 import { resolveInRoot, assertRealInRoot } from './guard.ts';
 import { describeShellResult, ShellProcess, SHELLS } from './shell-process.ts';
-import { prepareCommand } from './job-tools.ts';
+import { managedCommand, prepareCommand } from './job-tools.ts';
 import type { JobView } from './jobs.ts';
 import { browserCapability } from './browser-capability.ts';
 
@@ -59,7 +59,7 @@ async function authorize(args: Record<string, unknown>, ctx: Parameters<Tool['ex
 }
 
 const OPERATION_IDENTITY = (args: Record<string, unknown>, ctx: Parameters<Tool['execute']>[1]) => ({
-  command: args.command,
+  command: managedCommand(args),
   cwd: resolveInRoot(ctx.root, typeof args.cwd === 'string' ? args.cwd : '.'),
   // A shell switch must not replay an unresolved command, including pre-pipefail sessions.
 });
@@ -72,7 +72,7 @@ const PARAMETERS = {
     cwd: { type: 'string', description: '作業ディレクトリ(ルート相対、既定はルート)' },
     shell: { type: 'string', enum: [...SHELLS], description: '使用するシェル(既定は bash の pipefail。明示した bash は errexit・nounset も有効。sh は /bin/sh)' },
     timeoutMs: { type: 'number', description: `制限時間(ミリ秒、既定 ${DEFAULT_TIMEOUT_MS}、上限 ${MAX_TIMEOUT_MS})` },
-    run_in_background: { type: 'boolean', description: 'true にすると即座に job_id を返し、結果は job_output で読む。長時間かかる処理で使う' },
+    run_in_background: { type: 'boolean', description: 'true にすると即座に job_id を返し、結果は job_output で読む。サーバーは & や echo $! を付けずに指定する' },
   },
   required: ['command'],
 } as const;

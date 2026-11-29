@@ -532,3 +532,24 @@ test('cancelling during VPN reconnect stops before another request', async () =>
   assert.equal(result.outcome, 'interrupted');
   assert.equal(model.requests.length, 1);
 });
+
+test('a resumed local preview can navigate after a recorded refusal and a blocked retry', async () => {
+  const url = 'http://127.0.0.1:8999/';
+  const args = { action: 'navigate', url, keepVisible: true };
+  const history: AgentMessage[] = [];
+  for (const [id, output] of [
+    ['old', 'Navigation to ' + url + ' failed: net::ERR_CONNECTION_REFUSED'],
+    ['blocked', '前回要求(old)が結果不明で、同一操作または別操作と確認できない。新しいIDでも再送せず状態を確認する'],
+  ] as const) {
+    history.push({ role: 'assistant', content: '', toolCalls: [{ id, name: 'browse', args }] },
+      { role: 'tool', results: [{ callId: id, name: 'browse', status: 'unknown', output }] });
+  }
+  history.push({ role: 'user', content: 'The server is ready, open the preview.' });
+  const model = new FixedModel([[{ type: 'tool-call', call: { id: 'new', name: 'browse', args } },
+    { type: 'finish', stopReason: 'tool-calls' }], [{ type: 'finish', stopReason: 'stop' }]]);
+  const registry = new ToolRegistry([{ name: 'browse', parameters: {}, description: '', execute: async () => 'opened' }]);
+  const result = await runAgentLoop(history, { model, registry, root: process.cwd(), skills: false,
+    approval: new RecordingGate([]), signal: new AbortController().signal });
+  assert.equal(result.outcome, 'complete');
+  assert.ok(history.some(m => m.role === 'tool' && m.results.some(r => r.callId === 'new' && r.output === 'opened')));
+});

@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { request } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import os from 'node:os';
@@ -155,6 +157,40 @@ function isKnownTab(tab: unknown): tab is number | string {
     (typeof tab === 'string' && /^[a-z][a-z0-9-]{0,127}$/.test(tab));
 }
 
+function isLocalHttp(url: URL): boolean {
+  return url.protocol === 'http:' && /^(?:localhost\.?|127(?:\.\d+){3}|\[::1\])$/.test(url.hostname);
+}
+
+export function refusedLocalNavigation(args: Record<string, unknown>, output: string): boolean {
+  if (args?.action !== 'navigate' || args.tab !== undefined || typeof args.url !== 'string') return false;
+  const url = URL.parse(args.url);
+  return !!url && isLocalHttp(url) && output.trim() === `Navigation to ${args.url} failed: net::ERR_CONNECTION_REFUSED`;
+}
+
+/** Only probe local HTTP previews. Any HTTP headers establish that the listener is ready,
+ * including redirects and servers that answer HEAD with 405. Let the browser handle the page.
+ */
+async function waitForLocalHttp(url: URL, signal?: AbortSignal): Promise<void> {
+  if (!isLocalHttp(url)) return;
+  const timeout = AbortSignal.timeout(5000);
+  const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  while (!stop.aborted) {
+    const attempt = AbortSignal.any([stop, AbortSignal.timeout(1000)]);
+    const ready = await new Promise<boolean>(resolve => {
+      const probe = request(url, { method: 'HEAD', signal: attempt, agent: false }, response => {
+        response.destroy();
+        resolve(true);
+      });
+      probe.on('error', () => resolve(false));
+      probe.end();
+    });
+    if (ready && !stop.aborted) return;
+    await delay(150, undefined, { signal: stop }).catch(() => {});
+  }
+  throw new ToolError('NOT_EXECUTED', signal?.aborted ? '中断したためタブを開いていません。'
+    : `${url.origin} が5秒以内に HTTP 応答を返さなかったため、タブを開いていません。job_output でサーバーの状態と待ち受け先を確認してください。`);
+}
+
 export function browseTools(tabs?: BrowseTabs): Tool[] {
   const executable = browseExecutable();
   if (!executable) return [];
@@ -174,6 +210,7 @@ export function browseTools(tabs?: BrowseTabs): Tool[] {
       const rel = path.relative(fs.realpathSync(ctx.root), executable);
       if (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)) throw new ToolError('DENIED', 'Workspace browse executable is not trusted');
       const argv = browseArgs(args, scopeFor(ctx.root));
+      if (args.action === 'navigate') await waitForLocalHttp(new URL(String(args.url)), ctx.signal);
       const captureDir = args.action === 'screenshot' ? fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-browse-')) : undefined;
       const shot = captureDir && path.join(captureDir, 'capture.png');
       if (shot) argv.push('--output', shot);
@@ -211,6 +248,9 @@ ${fresh.stdout}` };
 Refresh failed. Request a new snapshot before selecting a target.
 ${(failure.stderr || failure.stdout || failure.message).slice(0, 4096)}` };
           }
+        }
+        if (typeof e.code === 'number' && !ctx.signal?.aborted && refusedLocalNavigation(args, reason)) {
+          return { status: 'error', output };
         }
         // These actions change nothing, so a failure cannot leave an unknown effect.
         const readOnly = args.action === 'status' || args.action === 'snapshot' || args.action === 'screenshot' || args.action === 'list';

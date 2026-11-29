@@ -125,7 +125,7 @@ test('navigate reuses the given tab instead of opening another one', { skip: pro
     assert.equal(reload.output, `navigate\n--json\n${JSON.stringify({ action: 'reload', tab: 12, ignoreCache: true })}\n`);
     const invalid = await registry.executeOne({ id: 'invalid', name: 'browse', args: { action: 'reload' } }, ctx);
     assert.equal(invalid.status, 'error');
-    const visible = await registry.executeOne({ id: 'visible', name: 'browse', args: { action: 'navigate', url: 'http://localhost:3000/', keepVisible: true } }, ctx);
+    const visible = await registry.executeOne({ id: 'visible', name: 'browse', args: { action: 'navigate', url: 'https://example.com/', keepVisible: true } }, ctx);
     assert.match(visible.output, /"keepVisible":true/);
     const opened = await registry.executeOne({ id: '2', name: 'browse', args: { action: 'navigate', url: 'https://example.com' } }, ctx);
     assert.match(opened.output, /"url":"https:\/\/example\.com"/);
@@ -247,4 +247,33 @@ test('non-executable files named browse are not advertised as an installed brows
     if (previous === undefined) delete process.env.PATH; else process.env.PATH = previous;
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('local navigation waits for HTTP headers before invoking Browse, and a stopped server leaves navigation unattempted', async t => {
+  const { createServer } = await import('node:http');
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-browse-ready-'));
+  const previous = process.env.PATH;
+  const marker = path.join(bin, 'opened');
+  fs.writeFileSync(path.join(bin, 'browse'), '#!/bin/sh\necho opened >> "' + marker + '"\n', { mode: 0o755 });
+  process.env.PATH = bin;
+  t.after(() => { process.env.PATH = previous; fs.rmSync(bin, { recursive: true, force: true }); });
+  const methods: string[] = [];
+  const server = createServer((req, res) => {
+    methods.push(req.method!);
+    setTimeout(() => res.end(), 75);
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const url = 'http://127.0.0.1:' + address.port + '/';
+  const registry = new ToolRegistry(defaultTools());
+  const open = () => registry.executeOne({ id: 'nav', name: 'browse', args: { action: 'navigate', url } },
+    { root: process.cwd(), approval: { approve: async () => true } });
+  assert.equal((await open()).status, 'ok');
+  assert.deepEqual(methods, ['HEAD']);
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'opened\n');
+  await new Promise<void>(resolve => server.close(() => resolve()));
+  assert.equal((await open()).status, 'not-executed');
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'opened\n');
 });

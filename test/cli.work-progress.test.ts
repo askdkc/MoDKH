@@ -49,7 +49,7 @@ async function chat(root: string, model: Model, task?: string, resume?: string) 
 
 const create: ToolCall = { id: 'write', name: 'create_file', args: { path: 'game.html', content: html } };
 const start: ToolCall = { id: 'start', name: 'browse', args: { action: 'click', tab: 7, ref: 'e1' } };
-const navigate: ToolCall = { id: 'open', name: 'browse', args: { action: 'navigate', url: 'http://localhost/' } };
+const navigate: ToolCall = { id: 'open', name: 'browse', args: { action: 'navigate', url: 'https://example.test/' } };
 const score = { id: 'score', name: 'browse', args: { action: 'snapshot', tab: 7 } };
 
 for (const extraEdit of [false, true]) test('CLI carries verified and pending checks across compactions, then reports the verified revision' +

@@ -25,9 +25,23 @@ function shellArg(v: unknown): ShellName | undefined {
   return value as ShellName;
 }
 
+/** Strip only a standalone simple command's shell background wrapper, before approval.
+ * Compound commands can use real shell concurrency (e.g. build & wait). Leave them intact.
+ */
+export function managedCommand(args: Record<string, unknown>): string {
+  const command = requireString(args.command, 'command');
+  if (args.run_in_background !== true) return command;
+  const wrapper = /&(?:\s*echo[ \t]+(?:"\$!"|\$!))?\s*$/.exec(command);
+  if (!wrapper) return command;
+  const foreground = command.slice(0, wrapper.index).trimEnd();
+  // Plain arguments, single-line quoted words, output files and fd duplications only.
+  const simple = /^(?:[a-zA-Z0-9_./:=+@%,> \t-]|>&(?=[0-9])|'[^'\r\n]*'|"[^"\\$`\r\n]*")+$/;
+  return simple.test(foreground) && !foreground.endsWith('>') ? foreground : command;
+}
+
 /** Shared with the foreground tool so both paths resolve and approve identically. */
 export function prepareCommand(args: Record<string, unknown>, root: string): { command: string; cwd: string; cwdRel: string; shell?: ShellName; description?: string } {
-  const command = requireString(args.command, 'command');
+  const command = managedCommand(args);
   const cwdRel = args.cwd === undefined ? '.' : requireString(args.cwd, 'cwd');
   const shell = shellArg(args.shell);
   const description = optionalString(args.description, 'description', 200);

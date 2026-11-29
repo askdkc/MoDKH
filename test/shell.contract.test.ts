@@ -160,3 +160,16 @@ test('state does not persist between calls, so cwd must be passed explicitly', a
     assert.match(explicit.output, /\/sub\n?$/m);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a managed server job uses one foreground command for approval and execution', async () => {
+  const { prepareCommand } = await import('../src/tools/job-tools.ts');
+  const command = 'php -S localhost:8999 >/tmp/inkabi-php.log 2>&1';
+  const prepare = (command: string, background = true) =>
+    prepareCommand({ command, run_in_background: background }, process.cwd()).command;
+  assert.equal(prepare(command + ' &\necho $!'), command);
+  assert.equal(prepare(command + ' &'), command);
+  for (const other of ['echo "literal &"', 'build & wait', 'a && b', 'cat <<EOF\nhello &\nEOF', 'echo foo\\&']) {
+    assert.equal(prepare(other), other);
+  }
+  assert.equal(prepare(command + ' &', false), command + ' &');
+});
