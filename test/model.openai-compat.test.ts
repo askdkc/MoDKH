@@ -300,3 +300,92 @@ test('CLI finishes the requested file after a text-only engine rejects view_imag
   assert.equal(fs.readFileSync(path.join(root, 'report.md'), 'utf8'), report);
   assert.deepEqual(fs.readFileSync(path.join(root, frame)), Buffer.from(data, 'base64'));
 });
+
+for (const stubborn of [false, true])
+  test(
+    'Inkling repeated Browse CLI rejection over HTTP: ' + (stubborn ? 'interrupt' : 'change approach'),
+    async (t) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-stall-'));
+      const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-stall-bin-'));
+      const previous = process.env.PATH;
+      process.env.PATH = bin + path.delimiter + previous;
+      t.after(() => {
+        process.env.PATH = previous;
+        fs.rmSync(root, { recursive: true, force: true });
+        fs.rmSync(bin, { recursive: true, force: true });
+      });
+      fs.writeFileSync(path.join(root, 'index.html'), '<title>Preview</title>');
+      fs.writeFileSync(
+        path.join(bin, 'browse'),
+        '#!/bin/sh\nif [ "$2" = "--help" ]; then echo "browse execute <code>"; exit 0; fi\necho rejected >> count\necho "browse: --timeoutMs needs a value; see \\`browse execute --help\\`" >&2\nexit 1\n',
+        { mode: 0o755 },
+      );
+      fs.writeFileSync(
+        path.join(root, 'preview.test.cjs'),
+        "require('node:assert/strict').equal(require('node:fs').readFileSync('index.html','utf8'), '<title>Preview</title>');",
+      );
+      const invocation = 'browse execute --tab 932786425 --file /tmp/inkabi-test.js --timeoutMs ';
+      const commands = [
+        "cat > test.js <<'EOF'\nreturn 1;\nEOF\n" + invocation + '60000',
+        invocation + '60000',
+        'browse execute --help',
+        invocation + '90000',
+      ];
+      const tool = (command: string) => ({ name: 'run_command', arguments: JSON.stringify({ command }) });
+      const seen: string[][] = [];
+      const states: { callId: string; state: string }[] = [];
+      const fake = await startFakeServer(tool(commands[0]), (body, res) => {
+        const results = (body.messages as { role: string; tool_call_id: string; content: string }[]).filter(
+          (m) => m.role === 'tool',
+        );
+        seen.push(results.map((m) => m.tool_call_id));
+        const n = results.length;
+        if (n === 5) return sse(res, [{ delta: { content: 'Finished.' }, finishReason: 'stop' }]);
+        const next =
+          n < commands.length
+            ? tool(commands[n])
+            : stubborn || !results.at(-1)!.content.includes('not-executed')
+              ? tool(invocation + '90000')
+              : tool('node --test preview.test.cjs');
+        sse(res, [
+          {
+            delta: { tool_calls: [{ index: 0, id: 'call_' + (n + 1), type: 'function', function: next }] },
+            finishReason: 'tool_calls',
+          },
+        ]);
+      });
+      t.after(async () => {
+        await fake.close();
+      });
+      const messages: AgentMessage[] = [{ role: 'user', content: 'Verify the saved preview.' }];
+      const result = await runAgentLoop(messages, {
+        model: resolveModel({ provider: 'compatible', model: 'inkling', baseUrl: fake.url }),
+        root,
+        skills: false,
+        registry: new ToolRegistry(defaultTools()),
+        signal: new AbortController().signal,
+        approval: { approve: async () => true },
+        toolRecording: {
+          session: 'test',
+          write(row) {
+            states.push(row);
+          },
+        },
+      });
+      const attempts = fs.readFileSync(path.join(root, 'count'), 'utf8').trim().split('\n').length;
+      assert.equal(attempts, 2, 'actual rejected shell executions');
+      assert.equal(result.outcome, stubborn ? 'interrupted' : 'complete');
+      for (const ids of seen)
+        assert.deepEqual(
+          ids,
+          ids.map((_, i) => 'call_' + (i + 1)),
+        );
+      assert.deepEqual(
+        states.filter((r) => r.state === 'not-executed').map((r) => r.callId),
+        stubborn ? ['call_4', 'call_5'] : ['call_4'],
+      );
+      const last = messages.flatMap((m) => (m.role === 'tool' ? m.results : [])).at(-1)!;
+      assert.equal(last.name, 'run_command');
+      if (!stubborn) assert.match(last.output, /\[exit code: 0\]/);
+    },
+  );

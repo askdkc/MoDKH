@@ -11,7 +11,18 @@ export function harnessProfile(ref: string): 'astra' | 'sol' | undefined {
 // share the literal instructions_template and low effort/verbosity defaults.
 export const CODEX_62_DEFAULTS = { reasoning: 'low', verbosity: 'low' } as const;
 
+export function isInkling(ref: string): boolean {
+  return /^inkling(?:$|[-:])/i.test(ref.split('/').at(-1) ?? '');
+}
+
 export function modelInstructions(ref: string): string {
+  if (isInkling(ref)) {
+    return '\n[Inkling] Keep the last confirmed result and the remaining user-visible check. '
+      + 'If a check repeats without new evidence, change the method. For a browser task verify the visible interaction and its outcome; '
+      + 'if the UI changes while waiting for the model, perform the time-sensitive input and read the visible result in one bounded Browse operation. '
+      + 'Avoid repeatedly inspecting private page variables or adding debug hooks merely to verify them. '
+      + 'After a blocked check, use its receipt and take one different action. Report only what the results establish. Respect approvals.';
+  }
   const profile = harnessProfile(ref);
   if (!profile) return '';
   const label = profile === 'astra' ? 'Astra' : 'Sol';

@@ -3,7 +3,7 @@ import { TurnToolRecords, type CandidateRecord, type ToolRecording } from './too
 import { streamWithReconnect } from '../model/reconnect.ts';
 import { isContextLimitError, projectToolImages, utf8Prefix, utf8Suffix } from '../model/context.ts';
 import { isDeepStrictEqual } from 'node:util';
-import { modelInstructions } from '../model/harness-profile.ts';
+import { isInkling, modelInstructions } from '../model/harness-profile.ts';
 import { isUserRequest } from './types.ts';
 import type { AgentMessage, Model, ModelEvent, ProviderContinuation, TokenUsage, Tool, ToolCall, ToolResult, ToolSpec } from './types.ts';
 import { ToolRegistry } from '../tools/registry.ts';
@@ -17,6 +17,7 @@ import { prepareSkillContext, type SkillContext } from './skills.ts';
 import { projectCompacted, type CompactionState } from './compaction.ts';
 import { collectWorkProgress, interruptionDetail, reportChecks } from './work-progress.ts';
 import { RepeatedReads } from './read-history.ts';
+import { StalledChecks } from './stalled-checks.ts';
 import { RepairAttempts } from './repair-attempts.ts';
 
 export interface LoopHooks {
@@ -255,12 +256,14 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
     .filter(isNative).map(tool => tool.name));
   let recoveredReceipts: Map<string, ToolResult> | undefined;
   const canEdit = toolSpecs.some(t => t.name === 'edit_file');
+  const newStallTracker = () => isInkling(opts.model.id) ? new StalledChecks(opts.root) : undefined;
+  let stalls = newStallTracker();
   let repairs = new RepairAttempts();
   let repeatedReads = new RepeatedReads();
   // Compaction and resume retain the original tool receipts in the journal.
   const lastRequest = messages.findLastIndex(isUserRequest);
   for (const entry of previousCalls(messages.slice(Math.max(taskStart, lastRequest))).values()) {
-    if (entry.result) repeatedReads.observe(entry.call, entry.result);
+    if (entry.result) { repeatedReads.observe(entry.call, entry.result); stalls?.observe(entry.call, entry.result); }
   }
   let blockedReadRounds = 0;
   let inspectionRounds = 0;
@@ -292,6 +295,7 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
     const followups = opts.takeFollowups?.() ?? [];
     for (const message of followups) append(typeof message === 'string' ? { role: 'user', content: message } : message);
     if (followups.length) {
+      stalls = newStallTracker();
       repairs = new RepairAttempts();
       repeatedReads = new RepeatedReads();
       blockedReadRounds = 0;
@@ -488,6 +492,9 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
         await opts.subagents.waitForChange(AbortSignal.any(wake));
         continue;
       }
+      if (stopReason === 'stop' && stalls?.resumePoint) {
+        return { outcome: 'interrupted', errorMessage: '別の手段での確認結果がないため中断しました。\n' + stalls.resumePoint };
+      }
       if (stopReason === 'stop' && opts.beforeComplete) {
         const decision = await opts.beforeComplete();
         if (opts.signal.aborted) return { outcome: 'interrupted' };
@@ -513,6 +520,7 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
       calls = order.map(index => calls[index]);
       if (records) candidates = order.map(index => candidates[index]);
     }
+    let stalledBatch: { output: string; interrupt: boolean } | undefined;
     let blockedReads = 0;
     let browseRefsChanged = false;
     let freshEditSucceeded = false;
@@ -589,9 +597,10 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
         candidate?.emit('reused', 'saved_result', records?.source(cached));
         result = { ...cached, callId: call.id };
         ledger.set(call.id, { call, result });
-      } else if (repeated) {
+      } else if (repeated && !stalledBatch) {
+        stalledBatch = stalls?.before(call, repeated);
         candidate?.emit('not-executed', 'workflow_stopped');
-        result = { callId: call.id, name: call.name, status: 'not-executed', output: repeated };
+        result = { callId: call.id, name: call.name, status: 'not-executed', output: stalledBatch?.output ?? repeated };
         ledger.set(call.id, { call, result });
       } else if (!guardSatisfied) {
         candidate?.emit('not-executed', 'guard_blocked');
@@ -609,6 +618,10 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
         candidate?.emit('not-executed', 'recovery_blocked');
         result = { callId: call.id, name: call.name, status: 'not-executed',
           output: `復旧前に同じ操作が成功しています (${completed.id})。再実行せず、記録済みの結果を確認してください。` };
+        ledger.set(call.id, { call, result });
+      } else if (stalledBatch || (!scope && !recoveredReceipts && !guarded && (stalledBatch = stalls?.before(call)))) {
+        candidate?.emit('not-executed', 'workflow_stopped');
+        result = { callId: call.id, name: call.name, status: 'not-executed', output: stalledBatch.output };
         ledger.set(call.id, { call, result });
       } else {
         ledger.set(call.id, { call });
@@ -631,6 +644,7 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
         });
         ledger.set(call.id, { call, result });
         candidate?.returned(result);
+        stalls?.observe(call, result);
         repairs.observe(call, result);
         repeatedReads.observe(call, result);
         if (operationKey && result.status !== 'not-executed') recoveredReceipts?.set(operationKey, result);
@@ -652,6 +666,7 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
     }
     if (uncertain) return interruptedTool(uncertain.call, uncertain.result);
     if (opts.signal.aborted) return { outcome: 'interrupted' };
+    if (stalledBatch?.interrupt && !newInputQueued()) return { outcome: 'interrupted', errorMessage: stalledBatch.output };
     const decision = await opts.afterToolBatch?.();
     if (opts.signal.aborted) return { outcome: 'interrupted' };
     if (decision && 'continueWith' in decision) appendNotice(decision.continueWith);
