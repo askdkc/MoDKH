@@ -575,6 +575,10 @@ export async function runChat(opts: ChatOptions): Promise<void> {
       let usedTools = typeof submission === 'object' && submission !== null && session.messages.slice(turnStart).some(m => m.role === 'tool');
       const hooks = {
         onSubagentWait: () => ui.setActivity?.('独立作業を終え、子の完了を待機中… Ctrl+Cで中止'),
+        onReasoningLoopRetry: () => {
+          ui.setReasoning?.(null);
+          ui.write('\n(推論の反復を検出しました。記録済みの結果を使い、指示を変えて一度だけ再試行します。)\n');
+        },
         onReconnect: (delayMs: number) => {
           ui.setReasoning?.(null);
           ui.write(`\n(通信が途切れました。${delayMs / 1000}秒後にこの応答を再取得します。Ctrl+Cで中止)\n`);

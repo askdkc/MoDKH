@@ -117,6 +117,7 @@ export type ModelEvent =
       type: 'finish';
       stopReason: 'stop' | 'tool-calls' | 'aborted' | 'error' | 'length';
       errorMessage?: string;
+      reasoningLoop?: 'before-output' | 'after-output';
       connectionLost?: true;
       rejectedToolHistory?: true;
     };

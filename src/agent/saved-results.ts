@@ -2,6 +2,7 @@ import { stripVTControlCharacters } from 'node:util';
 import type { AgentMessage, Model, ModelEvent, ModelRequest, ToolCall } from './types.ts';
 import { isUserRequest } from './types.ts';
 import { clip, isContextLimitError } from '../model/context.ts';
+import { streamWithReasoningGuard } from '../model/reasoning-loop.ts';
 
 export function lastRequestIndex(messages: AgentMessage[]): number {
   return messages.findLastIndex(isUserRequest);
@@ -65,15 +66,17 @@ export function savedResults(messages: AgentMessage[], start: number) {
 /** Every retry changes a bounded condition. Requests in this phase have no executable tools. */
 export async function savedText(model: Model, build: (small: boolean, omitImages: boolean) => ModelRequest,
   signal: AbortSignal, notify: (event: ModelEvent) => void): Promise<string> {
-  let small = false, omitImages = false, retriedHeaders = false;
+  let small = false, omitImages = false, retriedHeaders = false, retriedReasoning = false;
   for (;;) {
     signal.throwIfAborted();
-    const request = build(small, omitImages);
+    const base = build(small, omitImages);
+    const request: ModelRequest = retriedReasoning ? { ...base, messages: [...base.messages, { role: 'user',
+      content: 'The previous response repeated the same reasoning. Give the requested output directly from the saved results.' }] } : base;
     let text = '';
     let receivedReasoning = false;
     let finish: Extract<ModelEvent, { type: 'finish' }> | undefined;
     try {
-      for await (const event of model.stream(request, signal)) {
+      for await (const event of streamWithReasoningGuard(model, request, signal)) {
         signal.throwIfAborted();
         if (event.type === 'tool-call') throw new Error('保存済み結果からの執筆中にツール要求を受信したため、実行せず終了しました');
         if (event.type === 'text-delta') {
@@ -87,6 +90,11 @@ export async function savedText(model: Model, build: (small: boolean, omitImages
       }
       signal.throwIfAborted();
       if (finish?.stopReason === 'stop' && text.trim()) return text.trim();
+      if (finish?.reasoningLoop === 'before-output' && !retriedReasoning && !model.id.startsWith('hermes/')) {
+        retriedReasoning = true;
+        small = true;
+        continue;
+      }
       if (!small && (finish?.stopReason === 'length' || finish?.stopReason === 'stop')) { small = true; continue; }
       throw new Error(finish?.errorMessage ?? `モデルの執筆結果が未完了です (${finish?.stopReason ?? 'stream ended'})`);
     } catch (error) {

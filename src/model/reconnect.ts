@@ -1,5 +1,6 @@
 import { setTimeout as wait } from 'node:timers/promises';
 import type { Model, ModelEvent, ModelRequest } from '../agent/types.ts';
+import { streamWithReasoningGuard } from './reasoning-loop.ts';
 
 const networkCodes = new Set([
   'ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'ETIMEDOUT', 'EPIPE', 'ENETDOWN',
@@ -25,7 +26,7 @@ export async function* streamWithReconnect(model: Model, request: ModelRequest, 
   for (let attempt = 0; !signal.aborted; attempt++) {
     onAttempt();
     let retry = false;
-    for await (const event of model.stream(request, signal)) {
+    for await (const event of streamWithReasoningGuard(model, request, signal)) {
       if (event.type === 'finish' && event.stopReason === 'error' && event.connectionLost && attempt < delays.length) {
         retry = true;
         break;

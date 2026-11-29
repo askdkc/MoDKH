@@ -15,6 +15,7 @@ import { parsePdfs } from '../agent/documents.ts';
 import { isContextLimitError, toolContext } from './context.ts';
 import { harnessProfile, CODEX_62_DEFAULTS } from './harness-profile.ts';
 import { reasoningProviderOptions } from './reasoning.ts';
+import { streamWithReasoningGuard } from './reasoning-loop.ts';
 import { parseImage, parseImages } from '../agent/images.ts';
 import type { Model, ModelEvent, ModelRequest, TokenUsage, ToolSpec } from '../agent/types.ts';
 
@@ -299,7 +300,7 @@ export class AiSdkModel implements Model {
   ): AsyncGenerator<ModelEvent, string> {
     const messages: ModelRequest['messages'] = [...req.messages, { role: 'user', content: instruction }];
     let report = '';
-    for await (const event of this.stream({ ...req, messages, tools: [] }, signal)) {
+    for await (const event of streamWithReasoningGuard(this, { ...req, messages, tools: [] }, signal)) {
       if (event.type === 'usage') yield event;
       if (event.type === 'text-delta') report += event.text;
       if (event.type === 'tool-call') return '';

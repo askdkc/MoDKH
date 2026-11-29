@@ -6,6 +6,7 @@
  * プロバイダーのキャッシュprefixが変わるため、設定したしきい値に達したときだけ行う。
  */
 import { projectReadHistory } from './read-history.ts';
+import { streamWithReasoningGuard } from '../model/reasoning-loop.ts';
 import { clip, projectToolImages, toolContext } from '../model/context.ts';
 export { clip } from '../model/context.ts';
 import type { AgentMessage, Model, TokenUsage } from './types.ts';
@@ -338,7 +339,7 @@ export async function requestSummary(model: Model, content: string, signal: Abor
   let errorMessage: string | undefined;
   let finished = false;
   try {
-    for await (const event of model.stream({ messages: [{ role: 'user', content }, ...observations], tools: [],
+    for await (const event of streamWithReasoningGuard(model, { messages: [{ role: 'user', content }, ...observations], tools: [],
       ...(observations.length && { continueAfterImageRejection: true }),
       ...(promptCacheKey ? { promptCacheKey } : {}),
     }, signal)) {

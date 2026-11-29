@@ -25,6 +25,7 @@ export interface LoopHooks {
   /** Input passed to the adapter, not proof of provider receipt or memory application. */
   onModelRequest?(): void;
   onReconnect?(delayMs: number): void;
+  onReasoningLoopRetry?(): void;
   onModelActivity?(stage: Extract<ModelEvent, { type: 'activity' }>['stage'], toolName?: string): void;
   /** Provider-reported reasoning text, for display only; it never enters the transcript messages. */
   onReasoning?(delta: string): void;
@@ -120,6 +121,12 @@ export interface TurnResult { outcome: TurnOutcome; errorMessage?: string }
  * a model that loops forever. Reaching it preserves the session and can be continued.
  */
 export const DEFAULT_MAX_TURNS = 500;
+
+const reasoningRetryNotice = 'Your previous response repeated the same reasoning. Continue the user’s task from the recorded tool results. Take one small outstanding action, or give the final answer if the work is complete. Do not repeat completed actions.';
+
+function isReasoningRetry(message?: AgentMessage): boolean {
+  return message?.role === 'user' && message.origin === 'host' && message.content === reasoningRetryNotice;
+}
 
 /** Call IDs belong to this conversation, not a global registry or another repository. */
 function previousCalls(messages: AgentMessage[]): Map<string, { call: ToolCall; result?: ToolResult }> {
@@ -292,6 +299,7 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
     let stopReason: Extract<ModelEvent, { type: 'finish' }>['stopReason'] | undefined;
     let errorMessage: string | undefined;
     let rejectedToolHistory = false;
+    let reasoningLoop: Extract<ModelEvent, { type: 'finish' }>['reasoningLoop'];
     const scope = recoveryScope;
     recoveryScope = undefined;
     let reporting = false;
@@ -348,6 +356,7 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
           if (records) candidates.push(records.receive(ev.call.id, calls.length));
           opts.hooks?.onToolCall?.(ev.call);
         } else {
+          reasoningLoop = ev.reasoningLoop;
           rejectedToolHistory = Boolean(canRecoverHistory && ev.rejectedToolHistory);
           stopReason = ev.stopReason;
           errorMessage = ev.errorMessage;
@@ -357,6 +366,16 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
     } catch (e) {
       stopReason = 'error';
       errorMessage = e instanceof Error ? e.message : String(e);
+    }
+    if (reasoningLoop === 'before-output' && !opts.signal.aborted && !scope && !reporting && !recoveredReceipts
+      && !opts.model.id.startsWith('hermes/') && turn + 1 < maxTurns) {
+      const terminal = opts.terminalToolBlock?.();
+      if (terminal) return { outcome: 'error', errorMessage: terminal };
+      if (!messages.slice(messages.findLastIndex(isUserRequest) + 1).some(isReasoningRetry)) {
+        appendNotice(reasoningRetryNotice);
+        opts.hooks?.onReasoningLoopRetry?.();
+        continue;
+      }
     }
     if (rejectedToolHistory && !recoveredReceipts && !opts.signal.aborted && !text && !receivedReasoning && !calls.length
       && turn + 1 < maxTurns) {
@@ -378,6 +397,12 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
     if (reporting && compaction?.review && !calls.length && !text.trim() && stopReason === 'stop') {
       text = reportChecks(workProgress(), compaction.review);
     }
+    // Across a restart the journal still identifies the first response after a recovery notice.
+    const retrying = calls.length > 0 && isReasoningRetry(messages.findLast(m =>
+      m.role === 'assistant' || isUserRequest(m) || isReasoningRetry(m)));
+    const completedEffects = retrying ? [...previousCalls(messages.slice(messages.findLastIndex(isUserRequest) + 1)).values()]
+      .filter(({ call, result }) => result?.status === 'ok' && !opts.registry.get(call.name)?.readOnly)
+      .map(entry => entry.call) : [];
     const response: AgentMessage = { role: 'assistant', content: text, ...(calls.length ? { toolCalls: calls } : {}) };
     append(response);
     const interrupted = opts.signal.aborted || stopReason === 'aborted';
@@ -514,6 +539,7 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
       );
       let result: ToolResult;
       const prior = ledger.get(call.id);
+      const completed = !guarded && completedEffects.find(old => old.name === call.name && isDeepStrictEqual(old.args, call.args));
       const operationKey = recoveredReceipts && receiptKey(opts.root, call);
       const cached = operationKey && !uncertain ? recoveredReceipts?.get(operationKey) : undefined;
       const unresolved = opts.registry.get(call.name)?.readOnly ? undefined : [...ledger.values()].find(entry =>
@@ -560,6 +586,11 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
         candidate?.emit('not-executed', 'prior_unknown');
         result = { callId: call.id, name: call.name, status: 'unknown',
           output: `前回要求(${unresolved.call.id})が結果不明で、同一操作または別操作と確認できない。新しいIDでも再送せず状態を確認する` };
+      } else if (completed) {
+        candidate?.emit('not-executed', 'recovery_blocked');
+        result = { callId: call.id, name: call.name, status: 'not-executed',
+          output: `復旧前に同じ操作が成功しています (${completed.id})。再実行せず、記録済みの結果を確認してください。` };
+        ledger.set(call.id, { call, result });
       } else {
         ledger.set(call.id, { call });
         opts.hooks?.onToolStart?.(call);
