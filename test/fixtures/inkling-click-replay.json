@@ -1,0 +1,182 @@
+[
+  {
+    "number": 171,
+    "id": "call_9fb3fdf089d891123b625b05c7b8bde8_0",
+    "args": {
+      "command": "cat > /tmp/inkabi-req.json <<'EOF'\n{\"code\":\"const fs = await page.evaluate(() => window.__debugFish()); const target = fs[1]; console.log('target', JSON.stringify(target)); await page.mouse.move(target.x, target.y); await page.mouse.click(target.x, target.y); await page.waitForTimeout(400); return await page.evaluate(() => ({score: document.getElementById('score').textContent}));\"}\nEOF\nbrowse execute --tab 932786451 --json \"$(cat /tmp/inkabi-req.json)\"",
+      "description": "shoot second live fish",
+      "timeoutMs": 60000
+    },
+    "output": "[exit code: 0]\n--- stdout ---\ntab: 932786451\n\n{\"score\":\"0\"}\n\nConsole:\ntarget {\"angle\":0.22334984078578832,\"depth\":0.8027755135891093,\"name\":\"イワシ\",\"size\":37.57343016638494,\"x\":644.4458177319449,\"y\":157.77185395567147}"
+  },
+  {
+    "number": 172,
+    "id": "call_cece67455e27a0658f5902edb0f34cef_0",
+    "args": {
+      "command": "cat > /tmp/inkabi-req.json <<'EOF'\n{\"code\":\"const fs = await page.evaluate(() => window.__debugFish()); const target = fs[0]; console.log('target', JSON.stringify(target)); await page.mouse.move(target.x, target.y); await page.mouse.click(target.x, target.y, {delay: 50}); await page.waitForTimeout(500); return await page.evaluate(() => ({score: document.getElementById('score').textContent}));\"}\nEOF\nbrowse execute --tab 932786451 --json \"$(cat /tmp/inkabi-req.json)\"",
+      "description": "shoot first fish with delay",
+      "timeoutMs": 60000
+    },
+    "output": "[exit code: 0]\n--- stdout ---\ntab: 932786451\n\n{\"score\":\"0\"}\n\nConsole:\ntarget {\"angle\":5.2532681131803285,\"depth\":1.1394937786926085,\"name\":\"カンパチ系\",\"size\":50.738772330133536,\"x\":455.21117506980414,\"y\":528.7050208313271}"
+  },
+  {
+    "number": 173,
+    "id": "call_59acf0897d0c6815519c80e17d9d8dfa_0",
+    "args": {
+      "command": "cat > /tmp/inkabi-req.json <<'EOF'\n{\"code\":\"const fs = await page.evaluate(() => window.__debugFish()); const t = fs[0]; return {t, debug: await page.evaluate((x, y) => window.__debugShoot ? window.__debugShoot(x,y) : 'no-hook', t.x, t.y)};\"}\nEOF\nbrowse execute --tab 932786451 --json \"$(cat /tmp/inkabi-req.json)\"",
+      "description": "check for shoot helper",
+      "timeoutMs": 60000
+    },
+    "output": "[exit code: 0]\n--- stdout ---\ntab: 932786451\n\n{\"t\":{\"angle\":5.32804742850857,\"depth\":1.1394937786926085,\"name\":\"カンパチ系\",\"size\":50.738772330133536,\"x\":930.3153998731624,\"y\":604.9413898131048},\"debug\":\"no-hook\"}"
+  },
+  {
+    "number": 174,
+    "id": "call_6ca0239091e5385c1fdc4fc94681922b_0",
+    "args": {
+      "command": "cat > /tmp/inkabi-req.json <<'EOF'\n{\"code\":\"const fs = await page.evaluate(() => window.__debugFish()); const t = fs[0]; const d = await page.evaluate((x, y) => { const rect = document.getElementById('game').getBoundingClientRect(); return {rect: {x: rect.x, y: rect.y, w: rect.width, h: rect.height}, clientX: x, clientY: y}; }, t.x, t.y); console.log('rect', JSON.stringify(d)); await page.mouse.move(t.x, t.y); await page.mouse.click(t.x, t.y); await page.waitForTimeout(400); return await page.evaluate(() => ({score: document.getElementById('score').textContent}));\"}\nEOF\nbrowse execute --tab 932786451 --json \"$(cat /tmp/inkabi-req.json)\"",
+      "description": "inspect canvas rect then click",
+      "timeoutMs": 60000
+    },
+    "output": "[exit code: 0]\n--- stdout ---\ntab: 932786451\n\n{\"score\":\"0\"}\n\nConsole:\nrect {\"clientX\":1162.1565355285509,\"rect\":{\"h\":854,\"w\":1382,\"x\":0,\"y\":0}}"
+  },
+  {
+    "number": 175,
+    "id": "call_50e536bc047bbe85f5d4342da464cbf9_0",
+    "args": {
+      "command": "cat > /tmp/inkabi-req.json <<'EOF'\n{\"code\":\"const fs = await page.evaluate(() => window.__debugFish()); const t = fs.slice().sort((a,b)=>b.size-a.size)[0]; console.log('target', JSON.stringify(t)); await page.mouse.move(t.x, t.y); await page.mouse.click(t.x, t.y); await page.waitForTimeout(300); return await page.evaluate(() => ({score: document.getElementById('score').textContent}));\"}\nEOF\nbrowse execute --tab 932786451 --json \"$(cat /tmp/inkabi-req.json)\"",
+      "description": "shoot largest fish",
+      "timeoutMs": 60000
+    },
+    "output": "[exit code: 0]\n--- stdout ---\ntab: 932786451\n\n{\"score\":\"0\"}\n\nConsole:\ntarget {\"angle\":4.357427081441046,\"depth\":1.1394937786926085,\"name\":\"カンパチ系\",\"size\":50.738772330133536,\"x\":698.5493251507777,\"y\":614.7078511702327}"
+  },
+  {
+    "number": 176,
+    "id": "call_66997e06e3eb8ecf1a0303b14b041ccd_0",
+    "args": {
+      "command": "cat > /tmp/inkabi-req.json <<'EOF'\n{\"code\":\"const fs = await page.evaluate(() => window.__debugFish()); const t = fs.slice().sort((a,b)=>b.size-a.size)[0]; console.log('target', JSON.stringify(t)); await page.evaluate((x,y) => { const r = document.elementFromPoint(x,y); console.log('elementFromPoint:', r ? r.tagName + '#' + r.id : 'null'); return null; }, t.x, t.y); await page.mouse.move(t.x, t.y); await page.mouse.click(t.x, t.y, {delay: 100}); await page.waitForTimeout(300); return await page.evaluate(() => ({score: document.getElementById('score').textContent}));\"}\nEOF\nbrowse execute --tab 932786451 --json \"$(cat /tmp/inkabi-req.json)\"",
+      "description": "inspect element under point then click",
+      "timeoutMs": 60000
+    },
+    "output": "[exit code: 1]\n--- stdout ---\ntab: 932786451\n\nError: TypeError: Failed to execute 'elementFromPoint' on 'Document': The provided double value is non-finite. (at line 1:46 of the eval code)\n    at <anonymous> (execute.js:1:550)\n\nConsole:\ntarget {\"angle\":4.178865067045859,\"depth\":1.1394937786926085,\"name\":\"カンパチ系\",\"size\":50.738772330133536,\"x\":181.58633480052544,\"y\":523.0592538513513}"
+  },
+  {
+    "number": 177,
+    "id": "call_760cfbb0cdcd75fc7c3650081fa1c8cc_0",
+    "args": {
+      "command": "cat > /tmp/inkabi-req.json <<'EOF'\n{\"code\":\"const fs = await page.evaluate(() => window.__debugFish()); const t = fs.slice().sort((a,b)=>b.size-a.size)[0]; console.log('target', JSON.stringify(t)); const el = await page.evaluate((x,y) => { const r = document.elementFromPoint(x,y); return r ? (r.tagName + '#' + r.id + '.' + (r.className||'')) : 'null'; }, t.x, t.y); console.log('element:', el); await page.mouse.move(t.x, t.y); await page.mouse.click(t.x, t.y, {delay: 100}); await page.waitForTimeout(300); return await page.evaluate(() => ({score: document.getElementById('score').textContent}));\"}\nEOF\nbrowse execute --tab 932786451 --json \"$(cat /tmp/inkabi-req.json)\"",
+      "description": "inspect element then click (fixed)",
+      "timeoutMs": 60000
+    },
+    "output": "[exit code: 1]\n--- stdout ---\ntab: 932786451\n\nError: TypeError: Failed to execute 'elementFromPoint' on 'Document': The provided double value is non-finite. (at line 1:46 of the eval code)\n    at <anonymous> (execute.js:1:549)\n\nConsole:\ntarget {\"angle\":5.147055035912124,\"depth\":1.1394937786926085,\"name\":\"カンパチ系\",\"size\":50.738772330133536,\"x\":377.036726755712,\"y\":439.1924843248296}"
+  },
+  {
+    "number": 178,
+    "id": "call_c97761226de0f4d1ae1ce89f7e6662ed_0",
+    "args": {
+      "command": "cat > /tmp/inkabi-req.json <<'EOF'\n{\"code\":\"const fs = await page.evaluate(() => window.__debugFish()); const t = fs.slice().sort((a,b)=>b.size-a.size)[0]; console.log('target', JSON.stringify(t)); console.log('finite', isFinite(t.x), isFinite(t.y)); const el = await page.evaluate((x,y) => { const r = document.elementFromPoint(x,y); return r ? (r.tagName + '#' + r.id) : 'null'; }, t.x, t.y); console.log('element:', el); await page.mouse.move(t.x, t.y); await page.mouse.click(t.x, t.y, {delay: 100}); await page.waitForTimeout(300); return await page.evaluate(() => ({score: document.getElementById('score').textContent}));\"}\nEOF\nbrowse execute --tab 932786451 --json \"$(cat /tmp/inkabi-req.json)\"",
+      "description": "finite check then click",
+      "timeoutMs": 60000
+    },
+    "output": "[exit code: 1]\n--- stdout ---\ntab: 932786451\n\nError: TypeError: Failed to execute 'elementFromPoint' on 'Document': The provided double value is non-finite. (at line 1:46 of the eval code)\n    at <anonymous> (execute.js:1:576)\n\nConsole:\ntarget {\"angle\":5.065670567728157,\"depth\":1.1394937786926085,\"name\":\"カンパチ系\",\"size\":50.738772330133536,\"x\":700.5842272023035,\"y\":354.28223793092826}\nfinite true true"
+  },
+  {
+    "number": 179,
+    "id": "call_766e85f893dfebdaa98944aff9c0a128_0",
+    "args": {
+      "command": "cat > /tmp/inkabi-req.json <<'EOF'\n{\"code\":\"const fs = await page.evaluate(() => window.__debugFish()); const t = fs.slice().sort((a,b)=>b.size-a.size)[0]; console.log('target', JSON.stringify(t)); await page.mouse.move(t.x, t.y); await page.mouse.down(); await page.mouse.up(); await page.waitForTimeout(400); return await page.evaluate(() => ({score: document.getElementById('score').textContent}));\"}\nEOF\nbrowse execute --tab 932786451 --json \"$(cat /tmp/inkabi-req.json)\"",
+      "description": "explicit down/up click",
+      "timeoutMs": 60000
+    },
+    "output": "[exit code: 1]\n--- stdout ---\ntab: 932786451\n\nError: mouse.down() is not supported in browse's execute; use locator.dragTo(), page.dragAndDrop() or browse.drag({ from, to })\n    at <anonymous> (execute.js:1:434)\n\nConsole:\ntarget {\"angle\":5.088522054104412,\"depth\":1.1394937786926085,\"name\":\"カンパチ系\",\"size\":50.738772330133536,\"x\":1114.2939934287956,\"y\":270.96975704459794}"
+  },
+  {
+    "number": 180,
+    "id": "call_e6a1f6ed158e02dc4e9e52e2e60e54ed_0",
+    "args": {
+      "command": "cat > /tmp/inkabi-req.json <<'EOF'\n{\"code\":\"const fs = await page.evaluate(() => window.__debugFish()); const t = fs.slice().sort((a,b)=>b.size-a.size)[0]; console.log('target', JSON.stringify(t)); await page.mouse.click(t.x, t.y, {clickCount: 1}); await page.waitForTimeout(400); return await page.evaluate(() => ({score: document.getElementById('score').textContent}));\"}\nEOF\nbrowse execute --tab 932786451 --json \"$(cat /tmp/inkabi-req.json)\"",
+      "description": "single click with options",
+      "timeoutMs": 60000
+    },
+    "output": "[exit code: 0]\n--- stdout ---\ntab: 932786451\n\n{\"score\":\"0\"}\n\nConsole:\ntarget {\"angle\":4.592628638107562,\"depth\":1.1394937786926085,\"name\":\"カンパチ系\",\"size\":50.738772330133536,\"x\":1283.7840137438238,\"y\":190.7016205779851}"
+  },
+  {
+    "number": 181,
+    "id": "call_3de01f457887cfc408cb067f95288bb4_0",
+    "args": {
+      "command": "cat > /tmp/inkabi-req.json <<'EOF'\n{\"code\":\"const fs = await page.evaluate(() => window.__debugFish()); const t = fs.slice().sort((a,b)=>b.size-a.size)[0]; console.log('target', JSON.stringify(t)); await page.mouse.move(t.x, t.y); await page.evaluate(() => new Promise(r => { const target = document.elementFromPoint(0,0); console.log('top', target && target.tagName); r(true); })); await page.mouse.click(t.x, t.y); await page.waitForTimeout(400); return await page.evaluate(() => ({score: document.getElementById('score').textContent}));\"}\nEOF\nbrowse execute --tab 932786451 --json \"$(cat /tmp/inkabi-req.json)\"",
+      "description": "click after inspecting top element",
+      "timeoutMs": 60000
+    },
+    "output": "[exit code: 0]\n--- stdout ---\ntab: 932786451\n\n{\"score\":\"0\"}\n\nConsole:\ntarget {\"angle\":4.49556520586492,\"depth\":1.1394937786926085,\"name\":\"カンパチ系\",\"size\":50.738772330133536,\"x\":1177.9355195029652,\"y\":91.84721809916}"
+  },
+  {
+    "number": 182,
+    "id": "call_06de5b53ffc3d4dec404036b65124cbd_0",
+    "args": {
+      "command": "cat > /tmp/inkabi-req.json <<'EOF'\n{\"code\":\"const fs = await page.evaluate(() => window.__debugFish()); const t = fs.slice().sort((a,b)=>b.size-a.size)[0]; console.log('target', JSON.stringify(t)); const top = await page.evaluate((x,y) => { const r = document.elementFromPoint(x,y); return r ? r.tagName + '#' + r.id : 'null'; }, t.x, t.y); console.log('top-at-target:', top); await page.mouse.move(t.x, t.y); await page.mouse.click(t.x, t.y); await page.waitForTimeout(400); return await page.evaluate(() => ({score: document.getElementById('score').textContent}));\"}\nEOF\nbrowse execute --tab 932786451 --json \"$(cat /tmp/inkabi-req.json)\"",
+      "description": "click after elementFromPoint check",
+      "timeoutMs": 60000
+    },
+    "output": "[exit code: 1]\n--- stdout ---\ntab: 932786451\n\nError: TypeError: Failed to execute 'elementFromPoint' on 'Document': The provided double value is non-finite. (at line 1:46 of the eval code)\n    at <anonymous> (execute.js:1:522)\n\nConsole:\ntarget {\"angle\":4.676030547820015,\"depth\":1.1394937786926085,\"name\":\"カンパチ系\",\"size\":50.738772330133536,\"x\":1015.109335390964,\"y\":113.2730518786664}"
+  },
+  {
+    "number": 183,
+    "id": "call_4ee4cac926cfbff7de9342ca9d5e98d0_0",
+    "args": {
+      "command": "cat > /tmp/inkabi-req.json <<'EOF'\n{\"code\":\"const fs = await page.evaluate(() => window.__debugFish()); const t = fs.slice().sort((a,b)=>b.size-a.size)[0]; console.log('target', JSON.stringify(t)); const r = await page.evaluate((x,y) => typeof x + ' ' + typeof y + ' ' + x + ' ' + y, t.x, t.y); console.log('args:', r); await page.mouse.move(t.x, t.y); await page.mouse.click(t.x, t.y); await page.waitForTimeout(400); return await page.evaluate(() => ({score: document.getElementById('score').textContent}));\"}\nEOF\nbrowse execute --tab 932786451 --json \"$(cat /tmp/inkabi-req.json)\"",
+      "description": "check arg types then click",
+      "timeoutMs": 60000
+    },
+    "output": "[exit code: 0]\n--- stdout ---\ntab: 932786451\n\n{\"score\":\"0\"}\n\nConsole:\ntarget {\"angle\":4.486783991532731,\"depth\":1.1394937786926085,\"name\":\"カンパチ系\",\"size\":50.738772330133536,\"x\":863.8151203642753,\"y\":202.04576347440985}\nargs: number undefined 863.8151203642753 undefined"
+  },
+  {
+    "number": 184,
+    "id": "call_cfa177897f38767ac00c133411fc94c8_0",
+    "args": {
+      "command": "cat > /tmp/inkabi-req.json <<'EOF'\n{\"code\":\"const fs = await page.evaluate(() => window.__debugFish()); const t = fs.slice().sort((a,b)=>b.size-a.size)[0]; console.log('target', JSON.stringify(t)); await page.mouse.move(t.x, t.y); await page.mouse.click(t.x, t.y, {button: 'left'}); await page.waitForTimeout(400); return await page.evaluate(() => ({score: document.getElementById('score').textContent}));\"}\nEOF\nbrowse execute --tab 932786451 --json \"$(cat /tmp/inkabi-req.json)\"",
+      "description": "click with explicit left button",
+      "timeoutMs": 60000
+    },
+    "output": "[exit code: 0]\n--- stdout ---\ntab: 932786451\n\n{\"score\":\"0\"}\n\nConsole:\ntarget {\"angle\":4.6238583574040995,\"depth\":1.1394937786926085,\"name\":\"カンパチ系\",\"size\":50.738772330133536,\"x\":755.772775257087,\"y\":298.0906025643142}"
+  },
+  {
+    "number": 185,
+    "id": "call_baea8bed858892b361e173f01d16c183_0",
+    "args": {
+      "command": "cat > /tmp/inkabi-req.json <<'EOF'\n{\"code\":\"const fs = await page.evaluate(() => window.__debugFish()); const t = fs[0]; console.log('target', JSON.stringify(t)); await page.evaluate((x,y) => { const evt = new MouseEvent('click', {clientX: x, clientY: y, bubbles: true}); document.getElementById('game').dispatchEvent(evt); }, t.x, t.y); await page.waitForTimeout(300); return await page.evaluate(() => ({score: document.getElementById('score').textContent}));\"}\nEOF\nbrowse execute --tab 932786451 --json \"$(cat /tmp/inkabi-req.json)\"",
+      "description": "dispatch click event directly",
+      "timeoutMs": 60000
+    },
+    "output": "[exit code: 0]\n--- stdout ---\ntab: 932786451\n\n{\"score\":\"0\"}\n\nConsole:\ntarget {\"angle\":4.590765835627463,\"depth\":1.1394937786926085,\"name\":\"カンパチ系\",\"size\":50.738772330133536,\"x\":556.2479144423103,\"y\":390.3793182585615}"
+  },
+  {
+    "number": 186,
+    "id": "call_16aae2db8fd3219e19d898cb7fbf0f8f_0",
+    "args": {
+      "command": "cat > /tmp/inkabi-req.json <<'EOF'\n{\"code\":\"const fs = await page.evaluate(() => window.__debugFish()); const t = fs[0]; console.log('target', JSON.stringify(t)); console.log('isRunning?'); const running = await page.evaluate(() => { return !document.getElementById('start-overlay').classList.contains('hidden') ? 'start-visible' : 'overlays-hidden'; }); console.log(running); const evt = await page.evaluate((x,y) => { const before = document.getElementById('score').textContent; const e = new MouseEvent('click', {clientX: x, clientY: y, bubbles: true, cancelable: true}); document.getElementById('game').dispatchEvent(e); return {before, after: document.getElementById('score').textContent}; }, t.x, t.y); console.log('dispatch', JSON.stringify(evt)); return await page.evaluate(() => ({score: document.getElementById('score').textContent}));\"}\nEOF\nbrowse execute --tab 932786451 --json \"$(cat /tmp/inkabi-req.json)\"",
+      "description": "dispatch with before/after",
+      "timeoutMs": 60000
+    },
+    "output": "[exit code: 0]\n--- stdout ---\ntab: 932786451\n\n{\"score\":\"0\"}\n\nConsole:\ntarget {\"angle\":4.478290765726005,\"depth\":1.1394937786926085,\"name\":\"カンパチ系\",\"size\":50.738772330133536,\"x\":418.9101157936389,\"y\":490.17156432802375}\nisRunning?\noverlays-hidden\ndispatch {\"after\":\"0\",\"before\":\"0\"}"
+  },
+  {
+    "number": 187,
+    "id": "call_61df448cf6f8bf5a958454ea71b756c4_0",
+    "args": {
+      "command": "cat > /tmp/inkabi-req.json <<'EOF'\n{\"code\":\"const fs = await page.evaluate(() => window.__debugFish()); const t = fs[0]; console.log('target', JSON.stringify(t)); const r = await page.evaluate((x,y) => { const canvas = document.getElementById('game'); const ev = new MouseEvent('click', {clientX: x, clientY: y, bubbles: true, cancelable: true}); const hitBefore = document.getElementById('score').textContent; const dispatched = canvas.dispatchEvent(ev); const after = document.getElementById('score').textContent; return {before: hitBefore, after, dispatched}; }, t.x, t.y); console.log('result', JSON.stringify(r)); return r;\"}\nEOF\nbrowse execute --tab 932786451 --json \"$(cat /tmp/inkabi-req.json)\"",
+      "description": "dispatch with dispatched flag",
+      "timeoutMs": 60000
+    },
+    "output": "[exit code: 0]\n--- stdout ---\ntab: 932786451\n\n{\"after\":\"0\",\"before\":\"0\",\"dispatched\":true}\n\nConsole:\ntarget {\"angle\":4.677446267705806,\"depth\":1.1394937786926085,\"name\":\"カンパチ系\",\"size\":50.738772330133536,\"x\":284.8769550391667,\"y\":569.0064177940098}\nresult {\"after\":\"0\",\"before\":\"0\",\"dispatched\":true}"
+  },
+  {
+    "number": 188,
+    "id": "call_6913cc5dd179d007bf7b479fbfb33d9b_0",
+    "args": {
+      "command": "cat > /tmp/inkabi-req.json <<'EOF'\n{\"code\":\"const fs = await page.evaluate(() => window.__debugFish()); const t = fs[0]; console.log('target', JSON.stringify(t)); const r = await page.evaluate((x,y) => { const dx = x - document.getElementById('game').getBoundingClientRect().left; const dy = y - document.getElementById('game').getBoundingClientRect().top; return {dx, dy}; }, t.x, t.y); console.log('local', JSON.stringify(r)); return await page.evaluate((x,y) => { window.__testShoot ? window.__testShoot(x,y) : console.log('no testShoot'); return 'ok'; }, t.x, t.y);\"}\nEOF\nbrowse execute --tab 932786451 --json \"$(cat /tmp/inkabi-req.json)\"",
+      "description": "compute local coords and try hook",
+      "timeoutMs": 60000
+    },
+    "output": "[exit code: 0]\n--- stdout ---\ntab: 932786451\n\nok\n\nConsole:\ntarget {\"angle\":4.490663675065315,\"depth\":1.1394937786926085,\"name\":\"カンパチ系\",\"size\":50.738772330133536,\"x\":132.65649900572214,\"y\":661.5550769053023}\nlocal {\"dx\":132.65649900572214,\"dy\":\"NaN\"}"
+  }
+]

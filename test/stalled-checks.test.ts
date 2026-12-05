@@ -226,3 +226,21 @@ test('parser diagnostics generalize across CLIs while preserving the input path'
     async execute() { return '[exit code: 2]\n--- stderr ---\nlint: --level requires an argument'; } }]);
   assert.deepEqual(receipts.map(receipt => receipt.status), ['ok', 'ok', 'not-executed', 'ok']);
 });
+
+// Compare the requested target and the observed page state, including intervening reads.
+test('a changed browser reading or different target permits another click', async () => {
+  const wrapper = (code: string) => "cat > /tmp/probe.json <<'EOF'\n" + JSON.stringify({ code })
+    + '\nEOF\nbrowse execute --tab 7 --json "$(cat /tmp/probe.json)"';
+  const read = "return await page.evaluate(() => ({count: document.getElementById('total').textContent}));";
+  const click = (index: number) => wrapper('const points = await page.evaluate(() => window.positions()); '
+    + 'const p = points[' + index + ']; await page.mouse.click(p.x, p.y); ' + read);
+  const commands = [click(0), click(0), click(1), wrapper(read), click(0), click(0), click(0), click(0)];
+  const values = ['0', '0', '0', '1', '1', '1'];
+  const { result, receipts } = await scenario(commands.map((c, i) => shell(String(i), c)), [{
+    name: 'run_command', parameters: {}, description: '', async execute() {
+      return '[exit code: 0]\n--- stdout ---\ntab: 7\n\n' + JSON.stringify({ count: values.shift() });
+    },
+  }]);
+  assert.deepEqual(receipts.map(r => r.status), [...Array(6).fill('ok'), 'not-executed', 'not-executed']);
+  assert.equal(result.outcome, 'interrupted');
+});

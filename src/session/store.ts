@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
+import { restoreBrowseReceipt } from '../agent/browse-receipts.ts';
 import { parsePdfs } from '../agent/documents.ts';
 import { parseImages } from '../agent/images.ts';
 import type { AgentMessage, ToolCall, ToolResult } from '../agent/types.ts';
@@ -235,11 +236,16 @@ export class Session {
     session.persistedCount = session.messages.length;
     // A crash after the request journal but before a receipt is not proof of no effect.
     const pending = new Map<string, ToolCall>();
+    const rejected = new Set<string>();
     for (const message of session.messages) {
       if (message.role === 'assistant') {
         for (const call of message.toolCalls ?? []) pending.set(call.id, call);
       } else if (message.role === 'tool') {
-        for (const result of message.results) pending.delete(result.callId);
+        message.results = message.results.map(result => {
+          const restored = restoreBrowseReceipt(pending.get(result.callId), result, rejected);
+          pending.delete(result.callId);
+          return restored;
+        });
       }
     }
     if (pending.size) {

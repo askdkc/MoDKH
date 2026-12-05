@@ -1,0 +1,9 @@
+{
+  "id": "call_202863de6401621490620c64c113067a_0",
+  "args": {
+    "command": "cat > /tmp/inkabi-req.json <<'EOF'\n{\"code\":\"const fish = await page.evaluate(() => window.__debugFish()); const f = fish[0]; const ev = await page.evaluate(v => { const evt = new MouseEvent('click', {clientX: v.x, clientY: v.y, bubbles: true, cancelable: true}); const r = document.getElementById('game').dispatchEvent(evt); return {dispatch: r, x: v.x, y: v.y}; }, f); await page.waitForTimeout(250); const after = await page.evaluate(() => ({score: document.getElementById('score').textContent, fishCount: window.__debugFish().length})); return {ev, after};\"}\nEOF\nbrowse execute --tab 932786451 --json \"$(cat /tmp/inkabi-req.json)\"",
+    "description": "Synthetic click at fish[0] center",
+    "timeoutMs": 60000
+  },
+  "output": "[exit code: 0]\n--- stdout ---\ntab: 932786451\n\n{\"ev\":{\"dispatch\":true,\"x\":1049.9993128796425,\"y\":420.33907625863645},\"after\":{\"fishCount\":10,\"score\":\"1\"}}"
+}

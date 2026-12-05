@@ -5,8 +5,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-for (const outcome of ['success', 'navigation failure', 'interrupt', 'stale ref']) {
+const refErrors: Record<string, string | undefined> = {
+  'stale ref': 'Snapshot refs are stale after a page change; call snapshot again',
+  'hidden ref': 'Ref e1 (button "スタート") is hidden (waited 9999 ms for it to become visible)',
+  'missing ref': 'Unknown snapshot ref: e1; call snapshot to get current refs',
+};
+
+for (const outcome of ['success', 'navigation failure', 'interrupt', 'stale ref', 'hidden ref', 'missing ref', 'closed tab']) {
   test(`chat closes only its browse group before accepting the next turn (${outcome})`, { skip: process.platform === 'win32' }, () => {
+    const refError = refErrors[outcome];
+    const closedTab = outcome === 'closed tab';
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-browse-cleanup-'));
     try {
       const bin = path.join(home, 'bin');
@@ -20,14 +28,16 @@ const state = ${JSON.stringify(state)};
 const tabs = JSON.parse(fs.readFileSync(state));
 const [op, flag, json] = process.argv.slice(2);
 const {group, action, tab, ref} = JSON.parse(json);
-if (op === 'navigate') {
+if (op === 'navigate' && action === 'reload' && tab === 12) {
+  console.error('Tab 12 is gone (the tab was closed in the browser). Open another with navigate (without tab), or list the tabs you can use with tabs.'); process.exit(1);
+} else if (op === 'navigate') {
   tabs[group] = [12, 13]; // The tab and a popup, even when navigation reports an error.
   fs.writeFileSync(state, JSON.stringify(tabs));
   if (${outcome === 'navigation failure'}) { console.error('navigation failed'); process.exit(3); }
   if (${outcome === 'interrupt'}) { process.kill(process.ppid, 'SIGINT'); setTimeout(() => {}, 5000); }
   else console.log(JSON.stringify({tab: 12}));
 } else if (op === 'click' && ref === 'e1') {
-  console.log('Snapshot refs are stale after a page change; call snapshot again'); process.exit(1);
+  console.log(${JSON.stringify(refError)}); process.exit(1);
 } else if (op === 'click' && ref === 'e3' && tab === 12) {
   console.log('selected the current target');
 } else if (op === 'click') {
@@ -52,8 +62,8 @@ const batch = (...calls) => [...calls, { type: 'finish', stopReason: 'tool-calls
 const done = [{type: 'finish', stopReason: 'stop'}];
 const steps = [batch(toolCall({action: 'navigate', url: 'https://example.com'}))];
 if (${outcome === 'success'}) steps.push(batch(toolCall({action: 'snapshot', tab: 12})));
-if (${outcome === 'stale ref'}) steps.push(batch(
-  toolCall({action: 'click', tab: 12, ref: 'e1'}),
+if (${!!refError || closedTab}) steps.push(batch(
+  toolCall(${JSON.stringify(closedTab ? {action: 'reload', tab: 12} : {action: 'click', tab: 12, ref: 'e1'})}, 'initial'),
   toolCall({action: 'click', tab: 12, ref: 'e2'}, 'queued'),
 ));
 const model = new FixedModel([...steps, done, done]);
@@ -62,12 +72,17 @@ model.stream = (req, signal) => {
   if (req.messages.some(m => m.role === 'user' && m.content === 'next')) {
     console.log('BEFORE_NEXT=' + fs.readFileSync(${JSON.stringify(state)}, 'utf8'));
   }
-  if (${outcome === 'stale ref'} && req.messages.at(-1)?.role === 'tool'
-    && req.messages.some(m => m.results?.some(r => r.callId === 'click' && r.status === 'not-executed' && r.output.includes('e3 = Preview')))
+  if (${!!refError} && req.messages.at(-1)?.role === 'tool'
+    && req.messages.some(m => m.results?.some(r => r.callId === 'initial' && r.status === 'not-executed' && r.output.includes('e3 = Preview')))
     && !req.messages.some(m => m.results?.some(r => r.callId === 'selected'))) {
     const selected = toolCall({action: 'click', tab: 12, ref: 'e3'}, 'selected');
     return new FixedModel([batch(selected)]).stream(req, signal);
   }
+  if (${closedTab} && req.messages.some(m => m.results?.some(r => r.callId === 'initial' && r.status === 'not-executed'))
+    && !req.messages.some(m => m.results?.some(r => r.callId === 'reopen'))) {
+    return new FixedModel([batch(toolCall({action: 'navigate', url: 'https://example.com'}, 'reopen'))]).stream(req, signal);
+  }
+  if (${closedTab} && req.messages.some(m => m.results?.some(r => r.callId === 'reopen' && r.status === 'ok'))) console.log('reopened preview');
   return stream(req, signal);
 };
 await runChat({args: {cwd: ${JSON.stringify(root)}, model: 'fixed/scripted'}, modelFactory: () => model});`;
@@ -77,7 +92,7 @@ await runChat({args: {cwd: ${JSON.stringify(root)}, model: 'fixed/scripted'}, mo
       });
       assert.equal(result.status, 0, result.stderr);
       assert.match(result.stdout, outcome === 'success' ? /tab is still open during the turn/
-        : outcome === 'interrupt' ? /中断しました/ : outcome === 'stale ref' ? /selected the current target/ : /navigation failed/);
+        : outcome === 'interrupt' ? /中断しました/ : refError ? /selected the current target/ : closedTab ? /reopened preview/ : /navigation failed/);
       assert.doesNotMatch(result.stdout, /unexpected queued click/);
       assert.match(result.stdout, /BEFORE_NEXT=\{"existing":\[99\]\}/);
       assert.deepEqual(JSON.parse(fs.readFileSync(state, 'utf8')), { existing: [99] });

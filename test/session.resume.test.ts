@@ -119,6 +119,36 @@ test('再開後のモデル要求には結果不明ツールが渡り、自動�
   }
 });
 
+test('resume distinguishes pre-dispatch Browse errors from clicks with an unknown outcome', t => {
+  const { home, store } = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const session = store.create(home, 'compatible/qwen4-35b');
+  const tab = 932788428;
+  const click = { action: 'click', tab, ref: 'e1' };
+  const hidden = 'Ref e1 (button "スタート") is hidden (waited 9999 ms for it to become visible)';
+  const gone = `Tab ${tab} is gone (the tab was closed in the browser). Open another with navigate (without tab), or list the tabs you can use with tabs.`;
+  function record(id: string, args: Record<string, unknown>, output: string) {
+    session.append({ role: 'assistant', content: '', toolCalls: [{ id, name: 'browse', args }] });
+    session.append({ role: 'tool', results: [{ callId: id, name: 'browse', status: 'unknown', output }] });
+  }
+  record('hidden', click, hidden + '\n');
+  record('blocked', click, '前回要求(hidden)が結果不明で、同一操作または別操作と確認できない。新しいIDでも再送せず状態を確認する');
+  record('closed', { action: 'reload', tab }, gone);
+  record('missing', click, 'Unknown snapshot ref: e1; call snapshot to get current refs');
+  record('different-ref', { ...click, ref: 'e2' }, hidden);
+  record('different-tab', { action: 'reload', tab: 12 }, gone);
+  record('post-click', click, hidden + '\nclick was dispatched before disconnect');
+  record('disconnect', click, 'relay unreachable');
+  session.append({ role: 'assistant', content: '', toolCalls: [{ id: 'no-receipt', name: 'browse', args: click }] });
+  const file = path.join(home, 'sessions', session.id + '.jsonl');
+  const journal = fs.readFileSync(file, 'utf8');
+  const loaded = store.load(session.id);
+  assert.deepEqual(loaded.unknownToolResults().map(r => r.callId), ['different-ref', 'different-tab', 'post-click', 'disconnect', 'no-receipt']);
+  const results = loaded.messages.flatMap(m => m.role === 'tool' ? m.results : []);
+  assert.deepEqual(results.filter(r => r.status === 'not-executed').map(r => r.callId), ['hidden', 'blocked', 'closed', 'missing']);
+  assert.equal(fs.readFileSync(file, 'utf8'), journal);
+});
+
 test('session list が一覧を返し、完了状態も区別する', async () => {
   const { home, store } = tmpHome();
   try {

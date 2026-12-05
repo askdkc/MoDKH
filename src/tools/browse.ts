@@ -167,6 +167,20 @@ export function refusedLocalNavigation(args: Record<string, unknown>, output: st
   return !!url && isLocalHttp(url) && output.trim() === `Navigation to ${args.url} failed: net::ERR_CONNECTION_REFUSED`;
 }
 
+/** Diagnostics from Browse's tab lookup and element resolution, before input dispatch. */
+export function rejectedBrowseTarget(args: Record<string, unknown>, reason: string): 'tab' | 'ref' | undefined {
+  const tab = tabId(args?.tab);
+  if (!isKnownTab(tab)) return;
+  if (['navigate', 'reload', 'click', 'fill', 'screenshot', 'snapshot'].includes(String(args.action))
+    && reason === `Tab ${tab} is gone (the tab was closed in the browser). Open another with navigate (without tab), or list the tabs you can use with tabs.`) return 'tab';
+  const ref = args.ref;
+  if (!['click', 'fill', 'screenshot'].includes(String(args.action)) || typeof ref !== 'string' || !/^[ea]\d+$/.test(ref)) return;
+  if (reason === 'Snapshot refs are stale after a page change; call snapshot again'
+    || reason === `Unknown snapshot ref: ${ref}`
+    || reason === `Unknown snapshot ref: ${ref}; call snapshot to get current refs`
+    || /^Ref ([ea]\d+) \([^\r\n]+\) is hidden \(waited \d+ ms for it to become visible\)$/.exec(reason)?.[1] === ref) return 'ref';
+}
+
 /** Only probe local HTTP previews. Any HTTP headers establish that the listener is ready,
  * including redirects and servers that answer HEAD with 405. Let the browser handle the page.
  */
@@ -232,11 +246,11 @@ export function browseTools(tabs?: BrowseTabs): Tool[] {
         const e = error as Error & { stdout?: string; stderr?: string; code?: number };
         const output = (e.stderr || e.stdout || e.name).slice(0, 4096);
         const reason = (e.stderr || e.stdout || '').trim();
-        if (typeof e.code === 'number' && !ctx.signal?.aborted && typeof args.ref === 'string'
-          && ['click', 'fill', 'screenshot'].includes(String(args.action))
-          && (reason === 'Snapshot refs are stale after a page change; call snapshot again'
-            || reason === `Unknown snapshot ref: ${args.ref}`)) {
+        const exited = typeof e.code === 'number' && !ctx.signal?.aborted;
+        const target = exited && rejectedBrowseTarget(args, reason);
+        if (target) {
           const rejected = `${staleBrowseRef} ${reason}`;
+          if (target === 'tab') return { status: 'not-executed', output: rejected };
           try {
             const fresh = await run(executable, ['snapshot', '--json', JSON.stringify({ tab: tabId(args.tab) })], options);
             return { status: 'not-executed', output: `${rejected}
@@ -249,7 +263,7 @@ Refresh failed. Request a new snapshot before selecting a target.
 ${(failure.stderr || failure.stdout || failure.message).slice(0, 4096)}` };
           }
         }
-        if (typeof e.code === 'number' && !ctx.signal?.aborted && refusedLocalNavigation(args, reason)) {
+        if (exited && refusedLocalNavigation(args, reason)) {
           return { status: 'error', output };
         }
         // These actions change nothing, so a failure cannot leave an unknown effect.
