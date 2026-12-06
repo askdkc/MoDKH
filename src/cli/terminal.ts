@@ -228,6 +228,12 @@ const SERVERS_HEADING = '言語サーバー';
 const BROWSE_ACTIVE_LABEL = 'browse in use';
 const SUBAGENTS_HEADING = 'サブエージェント';
 const TRANSCRIPT_HISTORY_ROWS = 4000;
+interface LiveFrame {
+  top: number;
+  body: string[];
+  sidebar?: string[];
+  cursor: string;
+}
 /**
  * メインスクリーンに流し込むストリーミングUI。
  * - 完成したトランスクリプト行は一度だけ出力し、その後は端末のスクロールバックへ流れる
@@ -267,6 +273,8 @@ export class TerminalUI implements ChatTerminal {
   private usageVisible = false;
   private delegationCount = 0;
   private sidebarPainted = false;
+  private lastFrame?: LiveFrame;
+  private whaleTimer?: NodeJS.Timeout;
   /** 会話開始前の案内行(ウェルカムブロックに表示し、会話開始時に本文へ流す)。 */
   private bootLines: string[] = [];
   private bootFlushed = false;
@@ -1017,7 +1025,7 @@ export class TerminalUI implements ChatTerminal {
     out += `\x1b[${rows};1H${this.paint(footer, ACCENT)}`;
     if (this.hasUsagePane()) {
       const usage = usageBreakdownLines(this.usage ?? EMPTY_USAGE, SIDEBAR_WIDTH - 4);
-      out += this.drawSidebar(rows, this.columns(), this.sidebarLines(rows, usage));
+      out += this.drawSidebar(rows, this.columns(), this.sidebarLines(rows, usage).lines);
     }
     this.writeOutput(out + this.drawDragHighlight());
   }
@@ -1026,6 +1034,7 @@ export class TerminalUI implements ChatTerminal {
     if (!this.history) return;
     this.cancelDrag();
     this.history = undefined;
+    this.lastFrame = undefined;
     this.writeOutput('\x1b[?1049l');
     if (redraw) this.render();
   }
@@ -1054,6 +1063,7 @@ export class TerminalUI implements ChatTerminal {
     const page = this.page;
     if (!page) return;
     this.page = undefined;
+    this.lastFrame = undefined;
     this.writeOutput('\x1b[?1049l\x1b[?25h');
     page.resolve();
   }
@@ -1241,14 +1251,12 @@ export class TerminalUI implements ChatTerminal {
     this.cancelReasoningFrame();
     this.cancelStreamFrame();
     clearInterval(this.progressTimer);
+    clearInterval(this.whaleTimer);
   }
 
   /**
-   * 1フレームの描画。
-   * 1) 前回のライブブロック(最下部)を消去。伸びた分は先にスクロールして確定させる
-   * 2) 確定したトランスクリプト行を出力(はみ出した行はスクロールバックへ確定)
-   * 3) ライブブロックを、起動時は縦中央、会話中は最下段に再描画
-   * 再描画は最下部ブロックに限るため、過去の履歴が端末のスクロールバックに蓄積する。
+   * 確定した本文をスクロールバックへ送り、入力欄と右欄を描く。
+   * 配置が変わらないフレームでは、内容が変わった行とカーソルだけを更新する。
    */
   private render = (): void => {
     // Keep mouse coordinates stable while a response is still streaming under the drag.
@@ -1423,6 +1431,12 @@ export class TerminalUI implements ChatTerminal {
       editorStartIdx = Math.max(0, editorStartIdx - overflow);
     }
     const liveCount = body.length;
+    const liveStart = this.started ? Math.max(1, rows - liveCount + 1)
+      : Math.max(1, Math.floor((rows - liveCount) / 2) + 1);
+    // Scrolling or changing the layout invalidates the physical row positions.
+    const previous = !this.clearPending && !stream.length && liveStart >= this.streamRow &&
+      this.sidebarPainted === showUsage && this.lastFrame?.top === liveStart &&
+      this.lastFrame.body.length === liveCount ? this.lastFrame : undefined;
     // --- 描画。消去は「最終トランスクリプト行の下一行」から下端まで。
     // ライブブロックと空き行だけを消すので、過去の行はスクロールバックに確定したままである。
     // streamRow は未初期化のとき最下段(起動時のシェルプロンプト位置を想定)。
@@ -1434,12 +1448,12 @@ export class TerminalUI implements ChatTerminal {
       this.streamRow = 1;
       this.cursorRow = 1;
       out += '\x1b[2J\x1b[1;1H';
-    } else if (this.sidebarPainted) {
+    } else if (!previous && this.sidebarPainted) {
       // 右欄を履歴に巻き込む前に消し、左側を描いた後で元の位置へ戻す。
       out += this.eraseSidebar(rows, rightStart + 1);
     }
     const streamRow = this.streamRow >= 1 ? Math.max(1, Math.min(rows, this.streamRow)) : rows;
-    out += `\x1b[${streamRow};1H\x1b[J`;
+    if (!previous) out += `\x1b[${streamRow};1H\x1b[J`;
     // 確定行の出力。ライブブロックの上端を越えそうなら先にスクロールして確定させる。
     const streamBottom = Math.max(1, rows - liveCount);
     let r = streamRow;
@@ -1455,9 +1469,6 @@ export class TerminalUI implements ChatTerminal {
       r++;
     }
     this.streamRow = Math.max(1, Math.min(rows, r));
-    // 起動時はグループ全体を縦中央へ。会話中は最下段に必要な余白を空ける。
-    const liveStart = this.started ? Math.max(1, rows - liveCount + 1)
-      : Math.max(1, Math.floor((rows - liveCount) / 2) + 1);
     if (liveStart < this.streamRow) {
       const scrolls = Math.min(rows, this.streamRow - liveStart);
       out += `\x1b[${rows};1H` + '\n'.repeat(scrolls);
@@ -1472,16 +1483,49 @@ export class TerminalUI implements ChatTerminal {
       }
     }
     for (let i = 0; i < liveCount; i++) {
+      if (previous?.body[i] === body[i]) continue;
       out += `\x1b[${liveStart + i};1H\x1b[K${body[i]}` + (i === liveCount - 1 ? '' : '\r\n');
     }
-    if (showUsage) out += this.drawSidebar(rows, columns, this.sidebarLines(rows, usageRows));
+    const sidebar = showUsage ? this.sidebarLines(rows, usageRows) : undefined;
+    if (sidebar) {
+      out += this.drawSidebar(rows, columns, sidebar.lines, (i) => {
+        // Clearing a changed body row also erased the sidebar on that row.
+        const left = i + 1 - liveStart;
+        return !previous || previous.sidebar?.[i] !== sidebar.lines[i] || previous.body[left] !== body[left];
+      });
+    }
     this.sidebarPainted = showUsage;
     const cursorLiveRow = Math.min(rows, liveStart + editorStartIdx + (cursor.row - this.editorScroll));
     const cursorCol = Math.min(columns, controlMargin + 3 + cursor.column);
-    out += `\x1b[${cursorLiveRow};${cursorCol}H` + (this.pending || editingFollowup ? '\x1b[?25h' : '\x1b[?25l');
+    const cursorState = `\x1b[${cursorLiveRow};${cursorCol}H` + (this.pending || editingFollowup ? '\x1b[?25h' : '\x1b[?25l');
     this.cursorRow = cursorLiveRow;
-    this.writeOutput(out);
+    this.lastFrame = { top: liveStart, body, sidebar: sidebar?.lines, cursor: cursorState };
+    if (out || previous?.cursor !== cursorState) this.writeOutput(out + cursorState);
+    this.updateWhaleTimer(!!sidebar?.animated);
   };
+
+  /** Advance just the last sidebar row while waiting, independently of transcript layout. */
+  private updateWhaleTimer(visible: boolean): void {
+    if (!visible || this.outputGone) {
+      clearInterval(this.whaleTimer);
+      this.whaleTimer = undefined;
+    } else if (!this.whaleTimer) {
+      this.whaleTimer = setInterval(() => {
+        const frame = this.lastFrame;
+        if (!frame?.sidebar || this.page || this.history || this.drag || this.outputBackedUp() || this.slowOutput()) return;
+        const index = frame.sidebar.length - 1;
+        const whale = this.currentWhale();
+        if (whale === frame.sidebar[index]) return;
+        frame.sidebar[index] = whale;
+        const column = this.columns() - SIDEBAR_WIDTH + 1;
+        this.writeOutput(`\x1b[${index + 1};${column}H` + this.paintSidebarRow(whale) + frame.cursor);
+      }, WHALE_FRAME_MS).unref();
+    }
+  }
+
+  private currentWhale(): string {
+    return whaleRow(Math.floor((performance.now() - this.activityStarted) / WHALE_FRAME_MS), SIDEBAR_WIDTH - 4);
+  }
 
   private sidebarSubagent(rows: number, usageHeight: number): SubagentActivity | null {
     const reserved = Number(this.browse) + this.mcpRows.length;
@@ -1489,7 +1533,7 @@ export class TerminalUI implements ChatTerminal {
       ? this.subagent : null;
   }
 
-  private sidebarLines(rows: number, usageRows: string[]): string[] {
+  private sidebarLines(rows: number, usageRows: string[]): { lines: string[]; animated: boolean } {
     const pane = this.sidebarSubagent(rows, usageRows.length);
     const browseRow = this.browse ? BROWSE_ACTIVE_LABEL : null;
     const serverRoom = rows - usageRows.length - 3 - Number(!!browseRow) - this.mcpRows.length - (pane ? 3 : 0);
@@ -1506,10 +1550,9 @@ export class TerminalUI implements ChatTerminal {
     if (pane) sidebar.push(`${pane.phase} · ${Math.floor((performance.now() - this.subagentStarted) / 1000)}秒`,
       pane.task.split(/\r?\n/, 1)[0], pane.pluginId);
     sidebar.push(...divider, `${SERVERS_HEADING} ${this.servers.length}稼働`, ...serverRows, ...this.mcpRows);
-    if (this.activity && !this.pending && this.color && this.animationEnabled && rows - sidebar.length >= 4) {
-      sidebar.push(' ', rule, ' ', whaleRow(Math.floor((performance.now() - this.activityStarted) / WHALE_FRAME_MS), SIDEBAR_WIDTH - 4));
-    }
-    return sidebar;
+    const animated = !!this.activity && !this.pending && this.color && this.animationEnabled && rows - sidebar.length >= 4;
+    if (animated) sidebar.push(' ', rule, ' ', this.currentWhale());
+    return { lines: sidebar, animated };
   }
 
   private paintSidebarRow(content: string): string {
@@ -1523,13 +1566,14 @@ export class TerminalUI implements ChatTerminal {
     return border + panel + border;
   }
 
-  private drawSidebar(rows: number, columns: number, sidebar: string[]): string {
+  private drawSidebar(rows: number, columns: number, sidebar: string[], changed?: (index: number) => boolean): string {
     const empty = this.paint(' '.repeat(SIDEBAR_WIDTH), '49');
     let out = '';
     for (let i = 0; i < rows; i++) {
+      if (changed && !changed(i)) continue;
       const content = sidebar[i];
       const panel = content ? this.paintSidebarRow(content) : this.color ? empty : '';
-      if (panel) out += `\x1b[${i + 1};${columns - SIDEBAR_WIDTH + 1}H${panel}`;
+      if (panel || changed) out += `\x1b[${i + 1};${columns - SIDEBAR_WIDTH + 1}H${panel || '\x1b[K'}`;
     }
     return out;
   }
@@ -1558,6 +1602,7 @@ export class TerminalUI implements ChatTerminal {
       this.writeOutput('\x1b[?1006l\x1b[?1002l');
     }
     clearInterval(this.progressTimer);
+    clearInterval(this.whaleTimer);
     this.cancelReasoningFrame();
     this.cancelStreamFrame();
     this.clipboardTask?.abort(); this.clipboardTask = undefined;

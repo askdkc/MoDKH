@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory(prefix='modkh-pty-') as home:
     env.pop('MODKH_NO_ANIMATION', None)
     env.pop('NO_COLOR', None)  # This isolated run verifies blue; unit tests cover NO_COLOR.
     child = subprocess.Popen([NODE, str(ENTRY)], stdin=slave, stdout=slave, stderr=slave,
-                             env=env, start_new_session=True)
+                             cwd=home, env=env, start_new_session=True)
     output = b''
     checkpoint = 0
 
@@ -107,9 +107,10 @@ with tempfile.TemporaryDirectory(prefix='modkh-pty-') as home:
         wait_for('\x1b[?25h')
         welcome = output.decode()
         assert 'MoDKH  ·  Coding Harness' in welcome
-        painted_rows = re.findall(r'\x1b\[(\d+);1H([^\r\n]*)', welcome)
-        editor_row = next(int(row) for row, text in painted_rows if '何を調べますか' in text)
-        logo_row = next(int(row) for row, text in painted_rows if '██████' in text)
+        unstyled = re.sub(r'\x1b\[[0-9;]*m', '', welcome)
+        painted_rows = re.findall(r'\x1b\[(\d+);1H\x1b\[K([^\x1b\r\n]*)', unstyled)
+        editor_row = next(int(row) for row, text in reversed(painted_rows) if '何を調べますか' in text)
+        logo_row = next(int(row) for row, text in reversed(painted_rows) if '███╗   ███╗' in text)
         assert 14 <= editor_row <= 23, f'editor is not near the center: {editor_row}'
         assert 0 < editor_row - logo_row <= 12, 'logo and input are disconnected'
         assert '\x1b[34m' in welcome and '\x1b[35m' not in welcome, 'expected blue accents'
@@ -132,8 +133,11 @@ with tempfile.TemporaryDirectory(prefix='modkh-pty-') as home:
         wait_for('応答終了')
         send('slow\r')
         wait_for('WAITING_FOR_STOP')
-        wait_for('モデル応答を受信中… Ctrl+Cで中止 · 1秒')
-        assert '▀'.encode() in output[checkpoint:], 'expected the rainbow cat while waiting'
+        wait_for('🐳')
+        checkpoint = len(output)
+        wait_for('🐳')
+        assert '∿'.encode() in output[checkpoint:], 'expected waves on the next animation frame'
+        assert b'\x1b[J' not in output[checkpoint:], 'animation cleared the live screen'
         send('\x03')
         wait_for('中断しました')
         release.set()
@@ -141,13 +145,16 @@ with tempfile.TemporaryDirectory(prefix='modkh-pty-') as home:
         wait_for('\x1b[?1049h')
         wait_for('子の同時実行数:')
         wait_for('Esc/q 戻る')
-        assert 'modkh-micro-zenki'.encode() not in output[checkpoint:]
+        agent_id = rb'modkh-[a-z0-9-]+'
+        first_agents = set(re.findall(agent_id, output[checkpoint:]))
         send('\x1b[6~')
-        wait_for('modkh-micro-zenki')
+        wait_for('Esc/q 戻る')
+        new_agents = set(re.findall(agent_id, output[checkpoint:])) - first_agents
+        assert new_agents, 'paging did not reveal another agent'
         send('q')
         wait_for('\x1b[?1049l')
         wait_for('何を調べますか')
-        assert 'modkh-micro-zenki'.encode() not in output[checkpoint:]
+        assert all(agent not in output[checkpoint:] for agent in new_agents)
         send('/agents\r')
         wait_for('\x1b[?1049h')
         wait_for('子の同時実行数:')

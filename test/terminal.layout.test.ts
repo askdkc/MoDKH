@@ -20,6 +20,57 @@ function terminal(columns = 100, rows = 30) {
     key: (name: string, value = '', ctrl = false) => input.emit('keypress', value, { name, ctrl }) };
 }
 
+test('typing, cursor movement and repeated frames only write visible changes', () => {
+  const t = terminal(120, 32);
+  try {
+    t.ui.write('▶ You: 作業\n', 'user');
+    void t.ui.next();
+    const start = t.raw().length;
+    t.key('', '日本語');
+    const typed = t.raw().slice(start);
+    assert.match(typed, /日本語/);
+    assert.doesNotMatch(typed, /\x1b\[J|サブエージェント|\/workspace/);
+    assert.match(t.text(), /サブエージェント/);
+    const beforeMove = t.raw().length;
+    t.key('left');
+    assert.doesNotMatch(t.raw().slice(beforeMove), /日本語|\x1b\[K/);
+    const beforeRepeat = t.raw().length;
+    t.ui.setModel(null);
+    assert.equal(t.raw().length, beforeRepeat);
+  } finally { t.ui.close(); }
+});
+
+test('waiting whales advance between clock ticks without repainting the composer', context => {
+  const previous = process.env.NO_COLOR;
+  delete process.env.NO_COLOR;
+  context.after(() => { if (previous !== undefined) process.env.NO_COLOR = previous; });
+  let elapsed = 0;
+  context.mock.method(performance, 'now', () => elapsed);
+  context.mock.timers.enable({ apis: ['setInterval'] });
+  const advance = (ms: number) => { elapsed += ms; context.mock.timers.tick(ms); };
+  const t = terminal(120, 32);
+  try {
+    t.ui.write('▶ You: 作業\n', 'user');
+    t.ui.setAnimation(true);
+    t.ui.setActivity('待機中');
+    const frames: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const start = t.raw().length;
+      advance(180);
+      const motion = t.raw().slice(start);
+      assert.match(motion, /[🐋🐳🫍]/u);
+      assert.doesNotMatch(motion, /MoDKH|\/workspace|\x1b\[J/);
+      frames.push(motion);
+    }
+    assert.equal(new Set(frames).size, 3);
+    t.ui.setAnimation(false);
+    assert.doesNotMatch(t.text(), /[🐋🐳🫍]/u);
+    const stopped = t.raw().length;
+    advance(180);
+    assert.doesNotMatch(t.raw().slice(stopped), /[🐋🐳🫍]/u);
+  } finally { t.ui.close(); }
+});
+
 test('welcome groups logo and composer in the middle like the reference, including resize and menus', async () => {
   const t = terminal(160, 48);
   try {
