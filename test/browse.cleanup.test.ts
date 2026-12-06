@@ -8,10 +8,11 @@ import { spawnSync } from 'node:child_process';
 const refErrors: Record<string, string | undefined> = {
   'stale ref': 'Snapshot refs are stale after a page change; call snapshot again',
   'hidden ref': 'Ref e1 (button "スタート") is hidden (waited 9999 ms for it to become visible)',
+  'covered ref': 'Can\'t reach button "ポーズ": <div class="overlay" id="screen-paused">…</div> is on top of it at (487, 33). Close or dismiss what covers it (for example press Escape, or click its close button), scroll, or pass force: true to send the input anyway.',
   'missing ref': 'Unknown snapshot ref: e1; call snapshot to get current refs',
 };
 
-for (const outcome of ['success', 'navigation failure', 'interrupt', 'stale ref', 'hidden ref', 'missing ref', 'closed tab']) {
+for (const outcome of ['success', 'navigation failure', 'interrupt', ...Object.keys(refErrors), 'closed tab']) {
   test(`chat closes only its browse group before accepting the next turn (${outcome})`, { skip: process.platform === 'win32' }, () => {
     const refError = refErrors[outcome];
     const closedTab = outcome === 'closed tab';

@@ -175,6 +175,11 @@ export function rejectedBrowseTarget(args: Record<string, unknown>, reason: stri
     && reason === `Tab ${tab} is gone (the tab was closed in the browser). Open another with navigate (without tab), or list the tabs you can use with tabs.`) return 'tab';
   const ref = args.ref;
   if (!['click', 'fill', 'screenshot'].includes(String(args.action)) || typeof ref !== 'string' || !/^[ea]\d+$/.test(ref)) return;
+  // Browse's hit test rejects a covered ref before sending the click. A forced
+  // click bypasses that check, so this diagnostic cannot establish its outcome.
+  const coveredHint = ' Close or dismiss what covers it (for example press Escape, or click its close button), scroll, or pass force: true to send the input anyway.';
+  if (args.action === 'click' && args.force !== true && reason.endsWith(coveredHint)
+    && /^Can't reach [^\r\n]+: <[^\r\n]+> is on top of it at \(-?\d+, -?\d+\)\.$/.test(reason.slice(0, -coveredHint.length))) return 'ref';
   if (reason === 'Snapshot refs are stale after a page change; call snapshot again'
     || reason === `Unknown snapshot ref: ${ref}`
     || reason === `Unknown snapshot ref: ${ref}; call snapshot to get current refs`

@@ -135,6 +135,13 @@ test('resume distinguishes pre-dispatch Browse errors from clicks with an unknow
   record('blocked', click, '前回要求(hidden)が結果不明で、同一操作または別操作と確認できない。新しいIDでも再送せず状態を確認する');
   record('closed', { action: 'reload', tab }, gone);
   record('missing', click, 'Unknown snapshot ref: e1; call snapshot to get current refs');
+  const covered = 'Can\'t reach button "ポーズ": <div class="overlay" id="screen-paused">…</div> is on top of it at (487, 33). Close or dismiss what covers it (for example press Escape, or click its close button), scroll, or pass force: true to send the input anyway.';
+  record('covered', click, covered + '\n');
+  record('blocked-force', { ...click, force: true }, '前回要求(covered)が結果不明で、同一操作または別操作と確認できない。新しいIDでも再送せず状態を確認する');
+  record('forced', { ...click, force: true }, covered);
+  record('fill', { ...click, action: 'fill', text: 'x' }, covered);
+  record('partial', click, covered.split(' Close or dismiss')[0]);
+  record('mixed', click, covered + '\nclick was dispatched before disconnect');
   record('different-ref', { ...click, ref: 'e2' }, hidden);
   record('different-tab', { action: 'reload', tab: 12 }, gone);
   record('post-click', click, hidden + '\nclick was dispatched before disconnect');
@@ -143,9 +150,9 @@ test('resume distinguishes pre-dispatch Browse errors from clicks with an unknow
   const file = path.join(home, 'sessions', session.id + '.jsonl');
   const journal = fs.readFileSync(file, 'utf8');
   const loaded = store.load(session.id);
-  assert.deepEqual(loaded.unknownToolResults().map(r => r.callId), ['different-ref', 'different-tab', 'post-click', 'disconnect', 'no-receipt']);
+  assert.deepEqual(loaded.unknownToolResults().map(r => r.callId), ['forced', 'fill', 'partial', 'mixed', 'different-ref', 'different-tab', 'post-click', 'disconnect', 'no-receipt']);
   const results = loaded.messages.flatMap(m => m.role === 'tool' ? m.results : []);
-  assert.deepEqual(results.filter(r => r.status === 'not-executed').map(r => r.callId), ['hidden', 'blocked', 'closed', 'missing']);
+  assert.deepEqual(results.filter(r => r.status === 'not-executed').map(r => r.callId), ['hidden', 'blocked', 'closed', 'missing', 'covered', 'blocked-force']);
   assert.equal(fs.readFileSync(file, 'utf8'), journal);
 });
 
