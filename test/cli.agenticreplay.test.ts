@@ -505,6 +505,10 @@ function runStorageCase(t: TestContext, options: {
   let firstTurnRequests = 0;
   let calls = 0;
   const server = http.createServer((req, res) => {
+    if (req.url === '/api/ps') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ models: [] }));
+      return;
+    }
     let raw = '';
     req.on('data', chunk => { raw += chunk; });
     req.on('end', () => {

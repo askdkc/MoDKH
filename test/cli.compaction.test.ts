@@ -18,22 +18,30 @@ interface Request {
 }
 
 for (const mode of ['success', 'disabled', 'failure', 'small-window', 'large-window', 'missing-usage', 'missing-window', 'configured-window', 'latest-usage', 'switch', 'override',
-  'long-tool-turn', 'command-checkpoint', 'process-loss', 'input-overflow', 'stream-overflow', 'legacy-overflow', 'manual', 'unrelated-error'] as const) {
+  'local-growth', 'local-resume', 'local-room', 'tool-growth', 'long-tool-turn', 'command-checkpoint', 'process-loss', 'input-overflow', 'stream-overflow', 'legacy-overflow', 'manual', 'unrelated-error'] as const) {
   test(`CLI auto compaction: ${mode}`, async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-compact-'));
     const model = 'arbitrary-model';
+    const local = mode.startsWith('local-');
+    const provider = mode === 'local-resume' ? 'llama-server' : local ? 'local-llm'
+      : ['small-window', 'large-window', 'missing-usage', 'missing-window', 'configured-window', 'latest-usage', 'switch'].includes(mode)
+        ? 'openrouter' : 'compatible';
     let catalogReads = 0;
     const requests: Request[] = [];
     const summaryPositions: number[] = [];
     let summaries = 0;
-    const proactive = ['long-tool-turn', 'command-checkpoint', 'process-loss'].includes(mode);
+    const proactive = ['tool-growth', 'long-tool-turn', 'command-checkpoint', 'process-loss'].includes(mode);
     const toolTurn = proactive || ['input-overflow', 'stream-overflow', 'legacy-overflow', 'manual', 'unrelated-error'].includes(mode);
     const backend = http.createServer(async (req, res) => {
+      if (provider === 'llama-server' && req.url === '/props?model=' + model + '&autoload=false') {
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ default_generation_settings: { n_ctx: 32768 } }));
+        return;
+      }
       if (req.url === '/v1/models') {
         catalogReads++;
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ data: [{ id: 'other', context_length: 50 }, { id: model,
-          context_length: mode === 'missing-window' ? undefined : mode === 'large-window' ? 100000 : 10000 }] }));
+          context_length: local ? 32768 : mode === 'missing-window' ? undefined : mode === 'large-window' ? 100000 : 10000 }] }));
         return;
       }
       const chunks: Buffer[] = [];
@@ -49,7 +57,7 @@ for (const mode of ['success', 'disabled', 'failure', 'small-window', 'large-win
         const chunk = { id: 'read', model, choices: [{ index: 0, delta: { tool_calls: [call] }, finish_reason: 'tool_calls' }] };
         res.write('data: ' + JSON.stringify(chunk) + '\n\n');
         res.end('data: ' + JSON.stringify({ id: 'usage', model, choices: [], usage: {
-          prompt_tokens: proactive ? 7800 : 50, completion_tokens: 1,
+          prompt_tokens: mode === 'tool-growth' ? 5500 : proactive ? 7800 : 50, completion_tokens: 1,
         } }) + '\n\ndata: [DONE]\n\n');
         return;
       }
@@ -85,8 +93,8 @@ for (const mode of ['success', 'disabled', 'failure', 'small-window', 'large-win
         res.write(`data: ${JSON.stringify({ id: 'compact-test', object: 'chat.completion.chunk',
           created: 1, model: 'fake', choices: [choice] })}\n\n`);
       }
-      if (mode !== 'missing-usage') {
-        const tokens = mode === 'latest-usage' && requests.length <= 2 ? 7498 : 7499;
+      if (mode !== 'missing-usage' && mode !== 'local-resume') {
+        const tokens = local ? 15000 : mode === 'latest-usage' && requests.length <= 2 ? 7498 : 7499;
         res.write('data: ' + JSON.stringify({ id: 'compact-test', model, choices: [], usage: {
           prompt_tokens: tokens, completion_tokens: 1, total_tokens: tokens + 1,
         } }) + '\n\n');
@@ -96,9 +104,9 @@ for (const mode of ['success', 'disabled', 'failure', 'small-window', 'large-win
     await new Promise<void>(resolve => backend.listen(0, '127.0.0.1', resolve));
     const chat = async (inputs: string[], resume?: string, savedResultsOnly = false) => {
       const child = spawn(process.execPath, [entry, 'chat', '--cwd', home,
-        '--model', `compatible/${model}`, '--base-url', `http://127.0.0.1:${(backend.address() as AddressInfo).port}/v1`,
+        '--model', `${provider}/${model}`, '--base-url', `http://127.0.0.1:${(backend.address() as AddressInfo).port}/v1`,
         ...(resume ? ['--resume', resume] : []), ...(savedResultsOnly ? ['--saved-results'] : [])],
-      { env: { ...process.env, MODKH_HOME: home, MODKH_PLAIN: '1', ...(mode === 'process-loss' ? { MODKH_AGENTICREPLAY: '0' } : {}) }, stdio: ['pipe', 'pipe', 'pipe'] });
+      { env: { ...process.env, OPENROUTER_API_KEY: 'fixture', MODKH_HOME: home, MODKH_PLAIN: '1', ...(mode === 'process-loss' ? { MODKH_AGENTICREPLAY: '0' } : {}) }, stdio: ['pipe', 'pipe', 'pipe'] });
       let output = '';
       const crash = mode === 'process-loss' && !resume;
       let answered = false;
@@ -127,9 +135,26 @@ for (const mode of ['success', 'disabled', 'failure', 'small-window', 'large-win
     try {
       fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
         ...(mode === 'process-loss' ? { permissions: 'none' } : {}),
-        ...(mode === 'configured-window' ? { modelContextWindows: { ['compatible/' + model]: 100000 } } : {}),
-        compactionKeepTurns: 1, ...(['success', 'failure', 'override'].includes(mode) ? { compactionAutoBytes: 32768 } : {}), ...(['disabled', 'legacy-overflow'].includes(mode) ? { compactionAutoBytes: 0 } : {}),
+        ...(mode === 'configured-window' ? { modelContextWindows: { [provider + '/' + model]: 100000 } } : {}),
+        ...(!local && { compactionKeepTurns: 1 }), ...(['success', 'failure', 'override'].includes(mode) ? { compactionAutoBytes: 32768 } : {}), ...(['disabled', 'legacy-overflow'].includes(mode) ? { compactionAutoBytes: 0 } : {}),
       }));
+      if (local) {
+        const old = 'old conversation ' + '長'.repeat(14000);
+        const latest = mode === 'local-room' ? 'short follow-up' : 'new request ' + '続'.repeat(17000);
+        if (mode === 'local-resume') {
+          await chat([old]);
+          const [file] = fs.readdirSync(path.join(home, 'sessions'));
+          await chat([latest], path.basename(file, '.jsonl'));
+        } else await chat([old, latest]);
+        const sent = requests.at(-1)!.messages;
+        assert.equal(sent.at(-1)?.content, latest);
+        assert.equal(sent.some(m => m.content === old), mode === 'local-room',
+          'compact closed turns before the new input consumes the reply reserve');
+        assert.equal(sent.some(m => String(m.content).includes('圧縮済みの過去ログ')), mode !== 'local-room');
+        const [file] = fs.readdirSync(path.join(home, 'sessions'));
+        assert.ok(fs.readFileSync(path.join(home, 'sessions', file), 'utf8').includes(old));
+        return;
+      }
       if (toolTurn) {
         fs.writeFileSync(path.join(home, 'notes.txt'), Array.from({ length: 180 }, (_, i) => 'RAW_NOTE_' + i + ' ' + 'x'.repeat(50)).join('\n'));
         const out = await chat(['Read notes.txt for the editorial report and save it to editorial.md.', ...(mode === 'manual' ? ['/compact', '/compact'] : [])]);
@@ -215,7 +240,7 @@ for (const mode of ['success', 'disabled', 'failure', 'small-window', 'large-win
       }
       if (mode === 'switch') {
         const base = 'http://127.0.0.1:' + (backend.address() as AddressInfo).port + '/v1';
-        await chat(['x'.repeat(3000), '/connect compatible/other --base-url ' + base, 'first on other', 'second on other']);
+        await chat(['x'.repeat(3000), '/connect openrouter/other --base-url ' + base, 'first on other', 'second on other']);
         assert.deepEqual(summaryPositions, [3]);
         return;
       }

@@ -5,7 +5,7 @@ import { isContextLimitError, projectToolImages, utf8Prefix, utf8Suffix } from '
 import { isDeepStrictEqual } from 'node:util';
 import { isInkling, modelInstructions } from '../model/harness-profile.ts';
 import { isUserRequest } from './types.ts';
-import type { AgentMessage, Model, ModelEvent, ProviderContinuation, TokenUsage, Tool, ToolCall, ToolResult, ToolSpec } from './types.ts';
+import type { AgentMessage, Model, ModelEvent, ModelRequest, ProviderContinuation, TokenUsage, Tool, ToolCall, ToolResult, ToolSpec } from './types.ts';
 import { ToolRegistry } from '../tools/registry.ts';
 import { restoreBrowseReceipt, unresolvedNotice } from './browse-receipts.ts';
 import { readOnlyBrowseAction, staleBrowseRef } from '../tools/browse-protocol.ts';
@@ -25,7 +25,7 @@ export interface LoopHooks {
   /** Selected guidance and byte size, not a provider token/cost measurement. */
   onSkillContext?(context: SkillContext): void;
   /** Input passed to the adapter, not proof of provider receipt or memory application. */
-  onModelRequest?(): void;
+  onModelRequest?(request: ModelRequest): void;
   onReconnect?(delayMs: number): void;
   onReasoningLoopRetry?(): void;
   onModelActivity?(stage: Extract<ModelEvent, { type: 'activity' }>['stage'], toolName?: string): void;
@@ -105,7 +105,7 @@ export interface AgentLoopOptions {
   /** Only applies to the exact, freshly reviewed active boundary. */
   reportFromChecks?(): boolean;
   /** Inspect the current projection between complete model/tool exchanges. */
-  autoCompact?(outgoing: AgentMessage[]): Promise<CompactionState | TurnResult | undefined>;
+  autoCompact?(outgoing: AgentMessage[], system: string | undefined, tools: ToolSpec[]): Promise<CompactionState | TurnResult | undefined>;
 }
 
 interface OutputLimitRecovery {
@@ -318,7 +318,7 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
     recoveryScope = undefined;
     let reporting = false;
     try {
-      const next = await opts.autoCompact?.(outgoing());
+      const next = await opts.autoCompact?.(requestMessages(), scope?.system ?? system, toolSpecs);
       if (next && 'outcome' in next) return next;
       compaction = next ?? compaction;
       if (opts.signal.aborted) return { outcome: 'interrupted' };
@@ -327,7 +327,7 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
       const projected = requestMessages();
       const canRecoverHistory = !recoveredReceipts && !scope && task && opts.model.id.startsWith('ollama/')
         && recoveryTools.size > 0 && projected.at(-1)?.role === 'tool';
-      for await (const ev of streamWithReconnect(opts.model, {
+      const request: ModelRequest = {
         continueAfterImageRejection: true,
         messages: recoveredReceipts ? projectToolRecovery(projected, messages.slice(taskStart)
           .flatMap(m => m.role === 'user' ? [m.content] : [])) : projected,
@@ -340,7 +340,8 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
         tools: reporting ? [] : recoveredReceipts ? toolSpecs.filter(tool => recoveryTools.has(tool.name)) : scope ? toolSpecs.filter(tool => tool.name === scope.tool) : toolSpecs,
         system: reporting ? (system ?? '') + '\nReport the requested results now, using the saved files and observed checks. Include the limits of that evidence.' : scope?.system ?? system,
         ...(opts.reasoning ? { reasoning: opts.reasoning } : {}),
-      }, opts.signal, delayMs => {
+      };
+      for await (const ev of streamWithReconnect(opts.model, request, opts.signal, delayMs => {
         text = '';
         receivedReasoning = false;
         continuation = undefined;
@@ -348,7 +349,7 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
         candidates.length = 0;
         calls.length = 0;
         opts.hooks?.onReconnect?.(delayMs);
-      }, () => { records?.nextAttempt(); opts.hooks?.onModelRequest?.(); })) {
+      }, () => { records?.nextAttempt(); opts.hooks?.onModelRequest?.(request); })) {
         if (opts.signal.aborted) {
           if (records && ev.type === 'tool-call') candidates.push(records.receive(ev.call.id, calls.length + 1));
           break;

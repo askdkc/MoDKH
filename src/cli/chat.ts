@@ -16,7 +16,7 @@ import { findAttachmentCandidates, MissingAttachment, readFileMentions } from '.
 import { StagedAttachments } from './staged-attachments.ts';
 import { MAX_IMAGES, type ImageAttachment } from '../agent/images.ts';
 import type { PdfAttachment } from '../agent/documents.ts';
-import type { AgentMessage, Model, ModelEvent, TokenUsage, ToolCall, ToolResult } from '../agent/types.ts';
+import type { AgentMessage, Model, ModelEvent, ModelRequest, TokenUsage, ToolCall, ToolResult } from '../agent/types.ts';
 import { buildModelFromRef } from '../model/connection.ts';
 export { buildModelFromRef } from '../model/connection.ts';
 import { PluginManager } from '../plugins/manager.ts';
@@ -56,7 +56,7 @@ import { isContextLimitError } from '../model/context.ts';
 import { lastRequestIndex } from '../agent/saved-results.ts';
 import { reportMatches } from '../session/report-file.ts';
 import { requestsSavedReport, finishCompactedTurn, LEGACY_COMPACT_PAUSE, WORKFLOW_COMPACT_PAUSE } from './compacted-turn.ts';
-import { compactToolWork, compactLocally, estimateRequestBytes, legacyInterruption, planCompaction, projectCompacted, reviewToolWork, summarizeCompaction } from '../agent/compaction.ts';
+import { compactToolWork, compactLocally, compactLocalPrefix, estimatePromptTokens, estimateRequestBytes, legacyInterruption, planCompaction, projectCompacted, reviewToolWork, summarizeCompaction } from '../agent/compaction.ts';
 import { loadConfig, updateConfig, parseTimeoutMs, type LiteConfig } from './config.ts';
 import { loadResumedSession, selectInitialConnection } from './initial-connection.ts';
 import { keysPath, loadSavedKeys, saveKey, removeKey, savedKeyProviders, resolveApiKey, canonicalKeyProvider } from './keys.ts';
@@ -420,6 +420,8 @@ export async function runChat(opts: ChatOptions): Promise<void> {
   /** /pstack on keeps the pstack workflow in every turn, regardless of keywords. */
   let pstackEnabled = config.pstack === true;
   let lastContextTokens: number | undefined;
+  let previousPromptEstimate = 0;
+  let lastInputTokens: number | undefined;
   let contextWindow: number | undefined;
   let nextMetadataRead = 0;
   let failedCompaction: { model: Model; from: number; eligibleBytes: number } | undefined;
@@ -576,6 +578,10 @@ export async function runChat(opts: ChatOptions): Promise<void> {
       let supplied = false;
       let requests = 0;
       let usedTools = typeof submission === 'object' && submission !== null && session.messages.slice(turnStart).some(m => m.role === 'tool');
+      const provider = activeModel?.id.split('/')[0];
+      const localEndpoint = provider !== 'compatible'
+        || ['127.0.0.1', '[::1]', 'localhost'].includes(URL.parse(connectionBaseUrl ?? '')?.hostname ?? '');
+      const predictLocalInput = provider && isLocalModelProvider(provider) && localEndpoint && configuredAutoBytes === undefined;
       const hooks = {
         onSubagentWait: () => ui.setActivity?.('独立作業を終え、子の完了を待機中… Ctrl+Cで中止'),
         onReasoningLoopRetry: () => {
@@ -587,7 +593,8 @@ export async function runChat(opts: ChatOptions): Promise<void> {
           ui.write(`\n(通信が途切れました。${delayMs / 1000}秒後にこの応答を再取得します。Ctrl+Cで中止)\n`);
           ui.setActivity?.('モデルへの再接続を待機中… Ctrl+Cで中止');
         },
-        onModelRequest: () => {
+        onModelRequest: (request: ModelRequest) => {
+          if (predictLocalInput) previousPromptEstimate = estimatePromptTokens(request.messages, request.system, request.tools);
           lastContextTokens = undefined;
           ui.setActivity?.(`モデル応答を待機中（${++requests}回目）… Ctrl+Cで中止`);
           if (memoryText !== null && !supplied) {
@@ -597,6 +604,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
         },
         onUsage: (reported: TokenUsage) => {
           const input = positiveTokenCount(reported.input);
+          lastInputTokens = input;
           lastContextTokens = input === undefined ? undefined : input + (positiveTokenCount(reported.output) ?? 0);
           onUsage(reported);
         },
@@ -679,6 +687,14 @@ export async function runChat(opts: ChatOptions): Promise<void> {
           if (saveLocalCompaction()) return { outcome: 'interrupted' as const, errorMessage: WORKFLOW_COMPACT_PAUSE };
         }
       };
+      const compactClosedTurns = (tokensToFree: number) => {
+        const prefix = compactLocalPrefix(session.messages, turnStart, session.compaction, keepTurns, tokensToFree);
+        if (!prefix) return;
+        session.recordCompaction(prefix.state, prefix.keptTurns);
+        lastContextTokens = undefined;
+        ui.write('(会話履歴を自動圧縮しました。原文はセッションに保存されています)\n');
+        return prefix.state;
+      };
       const headChecks = continueInChat ? headCheckCompletion({
         config: lisp, pstack: formalPlan, input, session, registry, root: cwd, signal: ac.signal,
         approval, onToolCall: hooks.onToolCall, onToolResult: hooks.onToolResult,
@@ -702,20 +718,39 @@ export async function runChat(opts: ChatOptions): Promise<void> {
         reportFromChecks: () => !formalPlan?.required && reportAt === session.messages.length && !followups.length && !subagents.hasPending
           && !subagents.hasNotices && !jobs.hasNotices,
         ...(session.compaction ? { compaction: session.compaction } : {}),
-        ...(canAutoCompact && !direct ? { recoverContextLimit: () =>
-          !reportRequested() && session.messages.some(m => m.role === 'tool') ? compactWork() : undefined } : {}),
-        ...(canAutoCompact ? { autoCompact: async (outgoing) => {
-          if ((!plan || attemptedCompaction) && !usedTools) return;
+        ...(canAutoCompact && !direct ? { recoverContextLimit: async () => {
+          if (predictLocalInput) {
+            const prefix = compactClosedTurns(Infinity);
+            if (prefix) return prefix;
+          }
+          if (!reportRequested() && session.messages.some(m => m.role === 'tool')) return compactWork();
+        } } : {}),
+        ...(canAutoCompact ? { autoCompact: async (outgoing, promptSystem, tools) => {
+          if ((!plan || attemptedCompaction) && !usedTools
+            && !(predictLocalInput && turnStart > (session.compaction?.from ?? 0))) return;
           if (configuredAutoBytes === undefined) {
-            if (lastContextTokens === undefined) return;
+            if (!predictLocalInput && lastContextTokens === undefined) return;
             contextWindow ??= positiveTokenCount(config.modelContextWindows?.[activeModel.id]);
             if (!contextWindow && Date.now() >= nextMetadataRead) {
+              // A metadata lookup cannot help a short exchange with nothing to compact.
+              if (predictLocalInput && lastContextTokens === undefined
+                && !compactLocalPrefix(session.messages, turnStart, session.compaction, 1, 0)
+                && !(usedTools && compactToolWork(session.messages, session.compaction, turnStart))) return;
               nextMetadataRead = Date.now() + 300_000;
               const { provider } = parseModelRef(activeModel.id);
               contextWindow = await readContextWindow(activeModel.id, connectionBaseUrl,
                 connectionKey(provider, connectionBaseUrl), ac.signal);
             }
-            if (!contextWindow || lastContextTokens < contextWindow * 0.75 || ac.signal.aborted) return;
+            if (!contextWindow || ac.signal.aborted) return;
+            const budget = contextWindow * 0.75;
+            if (predictLocalInput) {
+              const estimate = estimatePromptTokens(outgoing, promptSystem, tools);
+              const projected = lastContextTokens === undefined || lastInputTokens === undefined ? estimate
+                : Math.max(lastContextTokens, lastInputTokens + estimate - previousPromptEstimate);
+              if (projected < budget) return;
+              return compactClosedTurns(projected - budget) ?? compactToolTurn();
+            }
+            if (lastContextTokens === undefined || lastContextTokens < budget) return;
           }
           const before = estimateRequestBytes(outgoing);
           if (configuredAutoBytes !== undefined && before < configuredAutoBytes) return;

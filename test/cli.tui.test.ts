@@ -45,6 +45,10 @@ test('public CLI terminal path: logo → completion → model providers → conn
     '/cloud/v1/models': { data: [{ id: 'gemma4:31b' }, { id: 'glm-5.3' }] },
   };
   const server = http.createServer((req, res) => {
+    if (req.url === '/api/ps') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ models: [] }));
+      return;
+    }
     const catalog = MODELS[req.url ?? ''];
     if (catalog) {
       res.writeHead(200, { 'content-type': 'application/json' });

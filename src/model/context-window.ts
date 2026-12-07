@@ -16,6 +16,7 @@ interface ModelMetadata {
 interface ModelCatalog {
   models?: ModelMetadata[];
   data?: ModelMetadata[];
+  default_generation_settings?: { n_ctx?: unknown };
   max_input_tokens?: unknown;
   inputTokenLimit?: unknown;
 }
@@ -37,6 +38,11 @@ export async function readContextWindow(ref: string, override: string | undefine
       const catalog: ModelCatalog = JSON.parse(await readFile(path.join(directory, 'models_cache.json'), 'utf8'));
       return positiveTokenCount(catalog.models?.find(entry => entry?.slug === model)?.context_window);
     }
+    const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(2000)]);
+    const readMetadata = async (url: string): Promise<ModelCatalog | undefined> => {
+      const response = await fetch(url, { headers, redirect: 'error', signal: requestSignal });
+      return response.ok ? await response.json() as ModelCatalog : undefined;
+    };
     let url: string;
     if (provider === 'google') {
       url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model.replace(/^models\//, ''));
@@ -53,9 +59,13 @@ export async function readContextWindow(ref: string, override: string | undefine
       url = base + '/models';
       if (key) headers.Authorization = 'Bearer ' + key;
     }
-    const response = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(2000)]) });
-    if (!response.ok) return undefined;
-    const body = await response.json() as ModelCatalog;
+    if (provider === 'llama-server' && base?.endsWith('/v1')) {
+      const props = await readMetadata(base.slice(0, -3) + '/props?model=' + encodeURIComponent(model) + '&autoload=false');
+      const perSlot = positiveTokenCount(props?.default_generation_settings?.n_ctx);
+      if (perSlot) return perSlot;
+    }
+    const body = await readMetadata(url);
+    if (!body) return undefined;
     if (provider === 'google') return positiveTokenCount(body.inputTokenLimit);
     if (provider === 'anthropic') return positiveTokenCount(body.max_input_tokens);
     if (provider === 'ollama' && url.endsWith('/api/ps')) {

@@ -65,6 +65,10 @@ for (const mode of ['built-in', 'Lisp']) test(`normal chat dispatches ${mode} la
   ];
   const requests: { messages: unknown[]; tools: { function: { name: string } }[] }[] = [];
   const server = http.createServer(async (req, res) => {
+    if (req.url === '/v1/models') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: [{ id: 'fixture' }] }));
+      return;
+    }
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
     const request = JSON.parse(Buffer.concat(chunks).toString());

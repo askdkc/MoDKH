@@ -9,7 +9,7 @@ import { projectReadHistory } from './read-history.ts';
 import { streamWithReasoningGuard } from '../model/reasoning-loop.ts';
 import { clip, projectToolImages, toolContext } from '../model/context.ts';
 export { clip } from '../model/context.ts';
-import type { AgentMessage, Model, TokenUsage } from './types.ts';
+import type { AgentMessage, Model, TokenUsage, ToolSpec } from './types.ts';
 import { isUserRequest } from './types.ts';
 import { collectWorkProgress, currentChecks, describeWork, groundReview, interruptionDetail, readyToReport, reviewRequest, type WorkReview, type WorkRevision } from './work-progress.ts';
 
@@ -382,4 +382,31 @@ export function estimateRequestBytes(messages: AgentMessage[]): number {
   }
   for (const body of toolContext(projected).values()) total += Buffer.byteLength(body);
   return total;
+}
+
+/** Approximate a local chat template when the endpoint has no preflight tokenizer. */
+export function estimatePromptTokens(messages: AgentMessage[], system: string | undefined, tools: ToolSpec[]): number {
+  const bytes = estimateRequestBytes(messages) + Buffer.byteLength(system ?? '') + Buffer.byteLength(JSON.stringify(tools));
+  return Math.ceil(bytes / 3) + 4 * messages.length;
+}
+
+/** Keep as many recent turns as the input budget allows. Never cross the active task boundary. */
+export function compactLocalPrefix(messages: AgentMessage[], taskStart: number, previous: CompactionState | undefined,
+  keepTurns: number, tokensToFree: number): { state: CompactionState; keptTurns: number } | undefined {
+  if (taskStart <= (previous?.from ?? 0)) return;
+  const history = messages.slice(0, taskStart + 1);
+  const before = estimateRequestBytes(previous ? projectCompacted(history, previous) : history);
+  let best: { state: CompactionState; keptTurns: number; savedBytes: number } | undefined;
+  const turns = history.filter(isUserRequest).length;
+  for (let keptTurns = Math.min(keepTurns, turns - 1); keptTurns > 0; keptTurns--) {
+    const plan = planCompaction(history, keptTurns, previous);
+    if (!plan) continue;
+    const state = compactLocally(history.slice(0, plan.from), previous);
+    if (!state) continue;
+    const savedBytes = before - estimateRequestBytes(projectCompacted(history, state));
+    if (savedBytes <= 0 || (best && savedBytes <= best.savedBytes)) continue;
+    best = { state, keptTurns, savedBytes };
+    if (savedBytes / 3 > tokensToFree) break;
+  }
+  return best;
 }
