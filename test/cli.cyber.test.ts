@@ -292,7 +292,7 @@ test('/cyber stops the remaining stages after an interruption', async t => {
   const started = path.join(root, 'nmap-started');
   const log = path.join(root, 'calls');
   fs.writeFileSync(path.join(root, 'nmap'),
-    `#!/bin/sh\ntouch ${JSON.stringify(started)}\nprintf 'nmap started\\n' >> ${JSON.stringify(log)}\nsleep 60\nprintf 'nmap ended naturally\\n' >> ${JSON.stringify(log)}\n`,
+    `#!/bin/sh\nprintf 'nmap started\\n' >> ${JSON.stringify(log)}\ntouch ${JSON.stringify(started)}\nsleep 60\nprintf 'nmap ended naturally\\n' >> ${JSON.stringify(log)}\n`,
     { mode: 0o755 });
   for (const name of ['nikto', 'nuclei', 'searchsploit']) {
     fs.writeFileSync(path.join(root, name), `#!/bin/sh\nprintf '${name} ran\\n' >> ${JSON.stringify(log)}\nexit 0\n`, { mode: 0o755 });
