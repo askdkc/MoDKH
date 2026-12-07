@@ -8,7 +8,7 @@ import { isUserRequest } from './types.ts';
 import type { AgentMessage, Model, ModelEvent, ProviderContinuation, TokenUsage, Tool, ToolCall, ToolResult, ToolSpec } from './types.ts';
 import { ToolRegistry } from '../tools/registry.ts';
 import { restoreBrowseReceipt, unresolvedNotice } from './browse-receipts.ts';
-import { staleBrowseRef } from '../tools/browse.ts';
+import { readOnlyBrowseAction, staleBrowseRef } from '../tools/browse-protocol.ts';
 import { editFileTool } from '../tools/edit.ts';
 import { readFileTool, readPageKey } from '../tools/files.ts';
 import { fetchUrlTool } from '../tools/web.ts';
@@ -153,7 +153,7 @@ function previousCalls(messages: AgentMessage[]): Map<string, { call: ToolCall; 
 /** An advisory progress signal only. Shell and browser inspections still use normal approval and execution. */
 function isInspection(call: ToolCall, registry: ToolRegistry): boolean {
   if (registry.get(call.name)?.readOnly) return true;
-  if (call.name === 'browse') return ['status', 'snapshot', 'screenshot', 'list'].includes(String(call.args.action));
+  if (call.name === 'browse') return readOnlyBrowseAction(call.args.action);
   if (call.name !== 'run_command' || typeof call.args.command !== 'string') return false;
   const command = call.args.command.replace(/\s+2>&1\b/gu, '');
   if (/^\s*browse\s+(?:eval|execute|snapshot|console)\b/u.test(command)) return true;
@@ -217,6 +217,7 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
       } },
     } : spec);
   const ledger = previousCalls(messages);
+  const promptedBrowseInspections = new Set<string>();
   if (opts.signal.aborted) return { outcome: 'interrupted' };
   const initial = opts.taskStart === undefined ? messages.findLast(message => message.role === 'user') : messages[opts.taskStart];
   const task = initial?.role === 'user' ? initial : undefined;
@@ -559,7 +560,8 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
       const completed = !guarded && completedEffects.find(old => old.name === call.name && isDeepStrictEqual(old.args, call.args));
       const operationKey = recoveredReceipts && receiptKey(opts.root, call);
       const cached = operationKey && !uncertain ? recoveredReceipts?.get(operationKey) : undefined;
-      const unresolved = opts.registry.get(call.name)?.readOnly ? undefined : [...ledger.values()].find(entry =>
+      const inspection = opts.registry.get(call.name)?.readOnly || (call.name === 'browse' && readOnlyBrowseAction(call.args.action));
+      const unresolved = inspection ? undefined : [...ledger.values()].find(entry =>
         (!entry.result || entry.result.status === 'unknown') && opts.registry.sameOperation(entry.call, call, {
           root: opts.root, approval: opts.approval, signal: opts.signal,
         }));
@@ -602,8 +604,19 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
         result = { callId: call.id, name: call.name, status: 'not-executed', output: '先行処理が結果不明のため実行していない' };
       } else if (unresolved) {
         candidate?.emit('not-executed', 'prior_unknown');
-        result = { callId: call.id, name: call.name, status: 'unknown',
-          output: unresolvedNotice(unresolved.call.id) };
+        if (call.name === 'browse' && unresolved.result) {
+          // This retry never reached Browse. Preserve the original uncertainty and
+          // give the model one opportunity to inspect before stopping a retry loop.
+          const source = unresolved.call.id;
+          result = { callId: call.id, name: call.name, status: 'not-executed',
+            output: unresolvedNotice(source) + '\nInspect with list or snapshot. Do not repeat the input.' };
+          browseRefsChanged = true;
+          if (promptedBrowseInspections.has(source)) uncertain = { call: unresolved.call, result: unresolved.result };
+          promptedBrowseInspections.add(source);
+          ledger.set(call.id, { call, result });
+        } else {
+          result = { callId: call.id, name: call.name, status: 'unknown', output: unresolvedNotice(unresolved.call.id) };
+        }
       } else if (completed) {
         candidate?.emit('not-executed', 'recovery_blocked');
         result = { callId: call.id, name: call.name, status: 'not-executed',

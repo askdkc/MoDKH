@@ -190,6 +190,9 @@ export async function runChat(opts: ChatOptions): Promise<void> {
     const unfinished = session.delegations().filter(r => !r.result || r.result.status === 'unknown');
     if (unfinished.length) ui.write(`注意: 子の保存結果が不明な実行が${unfinished.length}件あります。自動では再実行しません。/head から list_subagent_runs / subagent_output で確認できます。\n`);
     const unknown = session.unknownToolResults();
+    if (!unknown.length && session.status === 'interrupted' && diagnostic?.startsWith('中断しました。browse ')) {
+      ui.write('Browse の記録を照合しました。現在、結果不明の操作はありません。続きの画面は list で確認できます。\n');
+    }
     if (unknown.length > 0) {
       ui.write(
         `注意: 前回の中断により結果が不明なツールが${unknown.length}件あります(${unknown.map((u) => u.name).join(', ')})。自動では再実行しません。\n`,
@@ -276,7 +279,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
   for (const diagnostic of [...(config.diagnostics ?? []), ...agentSettings.diagnostics, ...manager.discover().diagnostics]) ui.write(`(プラグイン: ${diagnostic})\n`);
   // Jobs belong to this session: closing the CLI stops them instead of orphaning children.
   const jobs = new JobRegistry();
-  const browseTabs = new BrowseTabs();
+  const browseTabs = new BrowseTabs(session.messages);
   const closeBrowseTabs = async (): Promise<void> => {
     const remaining = await browseTabs.close();
     if (remaining.length) ui.write(`(browse: タブの終了を確認できません: ${remaining.join(', ')})\n`);

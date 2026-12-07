@@ -553,3 +553,26 @@ test('a resumed local preview can navigate after a recorded refusal and a blocke
   assert.equal(result.outcome, 'complete');
   assert.ok(history.some(m => m.role === 'tool' && m.results.some(r => r.callId === 'new' && r.output === 'opened')));
 });
+
+test('a resumed unacknowledged browser input can be inspected after a blocked retry', async () => {
+  const args = { action: 'click', tab: 8, ref: 'e1' };
+  const history: AgentMessage[] = [
+    { role: 'assistant', content: '', toolCalls: [{ id: 'lost', name: 'browse', args }] },
+    { role: 'tool', results: [{ callId: 'lost', name: 'browse', status: 'unknown', output: 'connection lost after input' }] },
+    { role: 'user', content: 'keep going' },
+  ];
+  const next = (id: string, input: Record<string, unknown>): FixedStep => [
+    { type: 'tool-call', call: { id, name: 'browse', args: input } }, { type: 'finish', stopReason: 'tool-calls' },
+  ];
+  const model = new FixedModel([next('retry', args), next('inspect', { action: 'snapshot', tab: 8 }),
+    next('second-retry', args)]);
+  const dispatched: unknown[] = [];
+  const registry = new ToolRegistry([{ name: 'browse', description: '', parameters: {},
+    execute: async input => { dispatched.push(input.action); return 'observed current screen'; } }]);
+  const result = await runAgentLoop(history, { model, registry, root: process.cwd(), skills: false,
+    approval: new RecordingGate([]), signal: new AbortController().signal });
+  assert.deepEqual(dispatched, ['snapshot']);
+  const receipts = history.flatMap(m => m.role === 'tool' ? m.results : []);
+  assert.deepEqual(receipts.map(r => r.status), ['unknown', 'not-executed', 'ok', 'not-executed']);
+  assert.equal(result.outcome, 'interrupted');
+});

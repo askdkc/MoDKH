@@ -1,3 +1,4 @@
+import { browseRef } from '../tools/browse-protocol.ts';
 import type { AgentMessage, ToolCall, ToolResult } from './types.ts';
 import { isUserRequest } from './types.ts';
 import { clip } from '../model/context.ts';
@@ -47,8 +48,7 @@ export function parseWorkRevision(value: unknown, start: number, end: number): W
 function actionLabel(call: ToolCall): string {
   if (call.name !== 'browse') return evidenceExcerpt(call.name, 100);
   const { action, tab, ref, x, y } = call.args;
-  const target = typeof ref === 'string' && /^[ea]\d+$/.test(ref) ? ref
-    : typeof x === 'number' && typeof y === 'number' ? '(' + x + ', ' + y + ')' : '';
+  const target = browseRef(ref) ?? (typeof x === 'number' && typeof y === 'number' ? '(' + x + ', ' + y + ')' : '');
   return ['browse', typeof action === 'string' && /^[a-z]+$/.test(action) ? action : '', tab && /^[\w-]+$/.test(String(tab)) ? 'tab=' + tab : '', target].filter(Boolean).join(' ');
 }
 
@@ -98,7 +98,7 @@ export function collectWorkProgress(messages: AgentMessage[], start: number, pre
       }
       const browser = call.name === 'browse';
       const action = browser ? String(call.args.action) : call.name;
-      if (browser ? !['navigate', 'reload', 'click', 'fill', 'snapshot', 'screenshot'].includes(action)
+      if (browser ? !['navigate', 'reload', 'click', 'fill', 'press', 'snapshot', 'screenshot'].includes(action)
         : !['run_command', 'job_output'].includes(action)) continue;
       const tab = browser ? loadedTab(call, result) : undefined;
       if (tab !== undefined && result.status === 'ok' && (action === 'navigate' || action === 'reload')) {

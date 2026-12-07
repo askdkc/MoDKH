@@ -35,7 +35,7 @@ test('public CLI terminal path: logo → completion → model providers → conn
   // A browse executable that stays in flight long enough for the pane to be observed.
   // It must live outside the workspace: a workspace-provided executable is not trusted.
   const browseBin = fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-tui-browse-'));
-  fs.writeFileSync(path.join(browseBin, 'browse'), '#!/bin/sh\nsleep 0.6\nprintf \'{"ok":true}\\n\'\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(browseBin, 'browse'), '#!/bin/sh\nsleep 0.6\nprintf \'{"tab":7,"tabs":[]}\\n\'\n', { mode: 0o755 });
   const requests: Record<string, unknown>[] = [];
   let releaseChild: (() => void) | undefined;
   const childRequests = new EventEmitter();

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
+import { readOnlyBrowseAction } from '../tools/browse-protocol.ts';
 import { restoreBrowseReceipt } from '../agent/browse-receipts.ts';
 import { parsePdfs } from '../agent/documents.ts';
 import { parseImages } from '../agent/images.ts';
@@ -262,6 +263,9 @@ export class Session {
 
   private recoverPending(call: ToolCall): ToolResult {
     const base = { callId: call.id, name: call.name };
+    if (call.name === 'browse' && readOnlyBrowseAction(call.args?.action)) {
+      return { ...base, status: 'error', output: '画面の確認結果が保存されていません。新しいタブと画面の状態を確認してください。' };
+    }
     if (call.name === 'run_subagent' || call.name === 'start_subagent') {
       const record = [...this.delegationLog.values()].find(row => row.callId === call.id);
       if (record?.state === 'finished' && record.result) {

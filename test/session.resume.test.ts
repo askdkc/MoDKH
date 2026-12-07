@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { BrowseTabs } from '../src/tools/browse.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -133,6 +134,9 @@ test('resume distinguishes pre-dispatch Browse errors from clicks with an unknow
   }
   record('hidden', click, hidden + '\n');
   record('blocked', click, '前回要求(hidden)が結果不明で、同一操作または別操作と確認できない。新しいIDでも再送せず状態を確認する');
+  const attachTimeout = 'Target.setAutoAttach did not answer within 10000 ms on tab 932788796';
+  record('attach', { action: 'navigate', url: 'http://localhost:4173' }, attachTimeout);
+  record('after-dispatch', { action: 'navigate', url: 'http://localhost:4173' }, 'Navigation dispatched to tab 42.\n' + attachTimeout);
   record('closed', { action: 'reload', tab }, gone);
   record('missing', click, 'Unknown snapshot ref: e1; call snapshot to get current refs');
   const covered = 'Can\'t reach button "ポーズ": <div class="overlay" id="screen-paused">…</div> is on top of it at (487, 33). Close or dismiss what covers it (for example press Escape, or click its close button), scroll, or pass force: true to send the input anyway.';
@@ -146,13 +150,20 @@ test('resume distinguishes pre-dispatch Browse errors from clicks with an unknow
   record('different-tab', { action: 'reload', tab: 12 }, gone);
   record('post-click', click, hidden + '\nclick was dispatched before disconnect');
   record('disconnect', click, 'relay unreachable');
+  record('read-disconnect', { action: 'snapshot', tab }, 'relay unreachable');
+  session.append({ role: 'assistant', content: '', toolCalls: [{ id: 'lost-shot', name: 'browse', args: { action: 'screenshot', tab } }] });
+  record('offscreen', { action: 'click', tab, x: 900, y: 80.5 }, 'x/y (900, 80.5) is outside the viewport (800×640 CSS pixels); x/y are viewport coordinates. Scroll first, or click a ref');
+  record('other-point', { action: 'click', tab, x: 5, y: 2 }, 'x/y (900, 80.5) is outside the viewport (800×640 CSS pixels); x/y are viewport coordinates. Scroll first, or click a ref');
+  record('disabled-field', { action: 'fill', tab, ref: 'e1', text: 'a' }, 'textbox "Name" is read-only; waited 10000 ms');
+  record('partial-fill', { action: 'fill', tab, ref: 'e1', text: 'a' }, 'Clicking checkbox (e1) did not change its checked state');
+  record('frame', { ...click, ref: 'f1a2' }, 'Aria ref f1a2 was captured in an iframe that is gone; call snapshot again');
   session.append({ role: 'assistant', content: '', toolCalls: [{ id: 'no-receipt', name: 'browse', args: click }] });
   const file = path.join(home, 'sessions', session.id + '.jsonl');
   const journal = fs.readFileSync(file, 'utf8');
   const loaded = store.load(session.id);
-  assert.deepEqual(loaded.unknownToolResults().map(r => r.callId), ['forced', 'fill', 'partial', 'mixed', 'different-ref', 'different-tab', 'post-click', 'disconnect', 'no-receipt']);
+  assert.deepEqual(loaded.unknownToolResults().map(r => r.callId), ['after-dispatch', 'forced', 'fill', 'partial', 'mixed', 'different-ref', 'different-tab', 'post-click', 'disconnect', 'other-point', 'partial-fill', 'no-receipt']);
   const results = loaded.messages.flatMap(m => m.role === 'tool' ? m.results : []);
-  assert.deepEqual(results.filter(r => r.status === 'not-executed').map(r => r.callId), ['hidden', 'blocked', 'closed', 'missing', 'covered', 'blocked-force']);
+  assert.deepEqual(results.filter(r => r.status === 'not-executed').map(r => r.callId), ['hidden', 'blocked', 'attach', 'closed', 'missing', 'covered', 'blocked-force', 'offscreen', 'disabled-field', 'frame']);
   assert.equal(fs.readFileSync(file, 'utf8'), journal);
 });
 
@@ -182,4 +193,23 @@ test('存在しないIDの再開は明確なエラーになる', async () => {
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+test('a resumed preview offers the acknowledged entry URL only for its original tab', t => {
+  const { home, store } = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const session = store.create(home, 'fixed/scripted');
+  const entry = { action: 'navigate', url: 'https://example.com/preview', keepVisible: true };
+  for (const [id, args, status, output] of [
+    ['open', entry, 'ok', '{"tab":12}'],
+    ['elsewhere', { action: 'navigate', url: 'https://example.com/other', tab: 97 }, 'ok', '{"tab":97}'],
+    ['lost', { action: 'navigate', url: 'https://example.com/lost' }, 'unknown', 'lost response'],
+  ] as const) {
+    session.append({ role: 'assistant', content: '', toolCalls: [{ id, name: 'browse', args }] });
+    session.append({ role: 'tool', results: [{ callId: id, name: 'browse', status, output }] });
+  }
+  const tabs = new BrowseTabs(store.load(session.id).messages);
+  assert.deepEqual(tabs.previousNavigation(), entry);
+  assert.deepEqual(tabs.previousNavigation('12'), entry);
+  assert.equal(tabs.previousNavigation(97), undefined);
 });

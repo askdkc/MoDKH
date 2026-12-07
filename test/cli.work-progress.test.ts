@@ -60,7 +60,7 @@ click) case "$3" in
   *) echo '{"clicked":"Start button"}' ;;
   esac ;;
 navigate) echo '{"tab":7}' ;;
-tabs) echo '{"tabs":[]}' ;;
+tabs) case "$3" in *'"action":"new"'*) echo '{"tab":7}';; *) echo '{"tabs":[]}';; esac ;;
 snapshot) printf 'Score is '; cat score; cat notes ;;
 esac\n`);
   fs.writeFileSync(path.join(root, 'notes'), Array.from({ length: 900 }, (_, i) => 'unrelated line ' + i).join('\n'));
@@ -358,4 +358,16 @@ test('CLI carries read intent across automatic compaction and delivers a subsequ
   const output = await chat(root, model, 'Check how rendering works.');
   assert.match(output, /Reviewed the changed line/);
   assert.equal(step, 3);
+});
+
+test('resume clarifies a legacy Browse interruption after its outcome is recovered', async t => {
+  const { root, store } = workspace(t, 'exit 9');
+  const session = store.create(root, modelId);
+  const messages: AgentMessage[] = [];
+  exchange(messages, start, 'button "Start" is disabled; waited 10000 ms', { status: 'unknown' });
+  for (const message of messages) session.append(message);
+  session.setStatus('interrupted', '中断しました。browse click tab=7 e1 の結果を確認できません。');
+  const model: Model = { id: modelId, async *stream() { assert.fail('unexpected request'); } };
+  const out = await chat(root, model, undefined, session.id);
+  assert.match(out, /照合.*結果不明の操作はありません/);
 });

@@ -9,6 +9,8 @@ const refErrors: Record<string, string | undefined> = {
   'stale ref': 'Snapshot refs are stale after a page change; call snapshot again',
   'hidden ref': 'Ref e1 (button "スタート") is hidden (waited 9999 ms for it to become visible)',
   'covered ref': 'Can\'t reach button "ポーズ": <div class="overlay" id="screen-paused">…</div> is on top of it at (487, 33). Close or dismiss what covers it (for example press Escape, or click its close button), scroll, or pass force: true to send the input anyway.',
+  'removed control': 'ref e1 is stale: button "Start" is gone; the page removed or re-rendered it; call snapshot again',
+  'disabled control': 'button "Start" is disabled; waited 10000 ms',
   'missing ref': 'Unknown snapshot ref: e1; call snapshot to get current refs',
 };
 
@@ -31,9 +33,11 @@ const [op, flag, json] = process.argv.slice(2);
 const {group, action, tab, ref} = JSON.parse(json);
 if (op === 'navigate' && action === 'reload' && tab === 12) {
   console.error('Tab 12 is gone (the tab was closed in the browser). Open another with navigate (without tab), or list the tabs you can use with tabs.'); process.exit(1);
-} else if (op === 'navigate') {
+} else if (op === 'tabs' && action === 'new') {
   tabs[group] = [12, 13]; // The tab and a popup, even when navigation reports an error.
   fs.writeFileSync(state, JSON.stringify(tabs));
+  console.log(JSON.stringify({tab: 12}));
+} else if (op === 'navigate' && tab === 12) {
   if (${outcome === 'navigation failure'}) { console.error('navigation failed'); process.exit(3); }
   if (${outcome === 'interrupt'}) { process.kill(process.ppid, 'SIGINT'); setTimeout(() => {}, 5000); }
   else console.log(JSON.stringify({tab: 12}));

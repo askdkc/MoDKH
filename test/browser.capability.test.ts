@@ -39,6 +39,16 @@ test('installed browse runs structured actions without command approval', { skip
     const result = await run({ action: 'fill', tab: '12', ref: 'e1', text });
     assert.equal(result.status, 'ok');
     assert.equal(result.output, `fill\n--json\n${JSON.stringify({ tab: 12, ref: 'e1', value: text })}\n`);
+    const frame = await run({ action: 'fill', tab: 12, ref: 'f2a3', text: 'inside' });
+    assert.equal(frame.status, 'ok');
+    assert.deepEqual(JSON.parse(frame.output.split('\n')[2]!), { tab: 12, ref: 'f2a3', value: 'inside' });
+    const area = await run({ action: 'screenshot', tab: 12, ref: 'not-a-ref' });
+    assert.match(area.output, /INVALID_ARGS/);
+    const aria = await run({ action: 'snapshot', tab: 12, mode: 'aria' });
+    assert.match(aria.output, /"mode":"aria"/);
+    const key = await run({ action: 'press', tab: 12, key: 'Escape' });
+    assert.match(key.output, /"key":"Escape"/);
+    assert.equal((await run({ action: 'press', tab: 12, key: 'Escape', ref: 'e1' })).status, 'error');
     const ordinary = await run({ action: 'click', tab: 12, ref: 'e2' });
     assert.equal(ordinary.output, `click\n--json\n${JSON.stringify({ tab: 12, ref: 'e2' })}\n`);
     const moving = await run({ action: 'click', tab: 12, ref: 'e2', force: true });
@@ -200,14 +210,19 @@ test('list only shows the tabs this session opened', { skip: process.platform ==
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-browse-list-'));
   const previous = process.env.PATH;
   try {
-    fs.writeFileSync(path.join(bin, 'browse'), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'browse'), `#!${process.execPath}
+const [op,,json] = process.argv.slice(2);
+console.log(op === 'tabs' && JSON.parse(json).action === 'new' ? '{"tab":12}' : json);
+`, { mode: 0o755 });
     process.env.PATH = bin;
     const { browseTools, BrowseTabs } = await import('../src/tools/browse.ts');
     const registry = new ToolRegistry(browseTools(new BrowseTabs()));
     const ctx = { root: process.cwd(), approval: { approve: async () => true } };
     const early = await registry.executeOne({ id: '1', name: 'browse', args: { action: 'list' } }, ctx);
-    assert.equal(early.status, 'not-executed', 'an empty session must not list the user tabs');
-    await registry.executeOne({ id: '2', name: 'browse', args: { action: 'navigate', url: 'https://example.com' } }, ctx);
+    assert.equal(early.status, 'ok');
+    assert.deepEqual(JSON.parse(early.output).tabs, []);
+    const opened = await registry.executeOne({ id: '2', name: 'browse', args: { action: 'navigate', url: 'https://example.com' } }, ctx);
+    assert.equal(opened.status, 'ok');
     const listed = await registry.executeOne({ id: '3', name: 'browse', args: { action: 'list' } }, ctx);
     assert.equal(listed.status, 'ok');
     assert.match(listed.output, /"action":"list","group":"modkh-/);
@@ -276,4 +291,54 @@ test('local navigation waits for HTTP headers before invoking Browse, and a stop
   await new Promise<void>(resolve => server.close(() => resolve()));
   assert.equal((await open()).status, 'not-executed');
   assert.equal(fs.readFileSync(marker, 'utf8'), 'opened\n');
+});
+
+// Only the effect-bearing parts of Browse's arguments identify an uncertain input.
+test('unknown Browse actions bind to the normalized CLI input', async t => {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-browse-identity-'));
+  const previous = process.env.PATH;
+  fs.writeFileSync(path.join(bin, 'browse'), '', { mode: 0o755 });
+  process.env.PATH = bin;
+  t.after(() => { process.env.PATH = previous; fs.rmSync(bin, { recursive: true, force: true }); });
+  const registry = new ToolRegistry(defaultTools());
+  const call = (args: Record<string, unknown>) => ({ name: 'browse', id: 'id', args });
+  const ctx = { root: bin, approval: { approve: async () => false } };
+  for (const args of [{ action: 'fill', ref: 'e3', text: 'x' }, { action: 'reload' }, { action: 'press', key: 'Enter' }]) {
+    assert.ok(registry.sameOperation(call({ ...args, tab: 12 }), call({ ...args, tab: '12' }), ctx));
+  }
+  const nav = { action: 'navigate', url: 'https://example.com/' };
+  assert.ok(registry.sameOperation(call(nav), call({ ...nav, keepVisible: false }), ctx));
+  assert.ok(registry.sameOperation(call(nav), call({ ...nav, url: 'https://example.com', keepVisible: true }), ctx));
+  assert.ok(!registry.sameOperation(call(nav), call({ ...nav, tab: 12 }), ctx));
+});
+
+test('an attachment failure never receives the URL and leaves a managed preview free to continue', async t => {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-browse-attach-'));
+  const previous = process.env.PATH;
+  process.env.PATH = bin;
+  t.after(() => { process.env.PATH = previous; fs.rmSync(bin, { recursive: true, force: true }); });
+  fs.writeFileSync(path.join(bin, 'browse'), `#!${process.execPath}
+const fs = require('node:fs'), [op,,json] = process.argv.slice(2);
+const args = JSON.parse(json);
+fs.appendFileSync(${JSON.stringify(path.join(bin, 'calls'))}, JSON.stringify([op,args])+'\\n');
+if (op === 'tabs' && args.action === 'new' && !fs.existsSync(${JSON.stringify(path.join(bin, 'attached'))})) {
+  fs.writeFileSync(${JSON.stringify(path.join(bin, 'attached'))}, 'yes');
+  console.error('unknown attachment diagnostic'); process.exit(1);
+}
+console.log(JSON.stringify({tab:42}));
+`, { mode: 0o755 });
+  const { BrowseTabs, browseTools } = await import('../src/tools/browse.ts');
+  const registry = new ToolRegistry(browseTools(new BrowseTabs()));
+  const ctx = { root: process.cwd(), approval: { approve: async () => true } };
+  const open = () => registry.executeOne({ id: 'nav', name: 'browse', args: { action: 'navigate', url: 'https://example.com', keepVisible: true } }, ctx);
+  const failed = await open();
+  assert.equal(failed.status, 'not-executed');
+  assert.match(failed.output, /unknown attachment diagnostic/);
+  assert.equal((await open()).status, 'ok');
+  const calls = fs.readFileSync(path.join(bin, 'calls'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(calls.map(row => row[0]), ['tabs', 'tabs', 'navigate']);
+  assert.equal(calls[0][1].url, undefined);
+  assert.equal(calls[1][1].keepVisible, true);
+  assert.match(calls[1][1].group, /^modkh-/);
+  assert.deepEqual(calls[2][1], {url: 'https://example.com', tab: 42});
 });
