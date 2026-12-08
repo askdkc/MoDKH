@@ -7,7 +7,7 @@ export const TEXT_RUN_MARKER = '[MODKH lossless text runs: concatenate each JSON
 
 /** Explicit provider input-capacity failures, distinct from an output length limit. */
 export function isContextLimitError(message: string | undefined): boolean {
-  return typeof message === 'string' && /\b(?:context_length_exceeded|context_too_large|(?:request|prompt) exceeds the context window|maximum context length (?:is|of) \d+|prompt length out of range \(1\.\.\d+\))/i.test(message);
+  return typeof message === 'string' && /\b(?:context_length_exceeded|context_too_large|(?:request|prompt) exceeds the context window|more tokens than this model's maximum context length allows\b|maximum context length (?:is|of) \d+|prompt length out of range \(1\.\.\d+\))/i.test(message);
 }
 
 /** Exact consecutive-line encoding, used only when the complete envelope is smaller. */

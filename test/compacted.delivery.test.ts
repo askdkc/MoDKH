@@ -7,6 +7,7 @@ import { compactLocally, planCompaction } from '../src/agent/compaction.ts';
 import { lastRequestIndex, savedResults, savedText } from '../src/agent/saved-results.ts';
 import type { AgentMessage, Model, ModelEvent } from '../src/agent/types.ts';
 import { finishCompactedTurn } from '../src/cli/compacted-turn.ts';
+import { isContextLimitError } from '../src/model/context.ts';
 import { prepareReport, publishReport, readReport, reportExcerpt, reportFile, reviseReport } from '../src/session/report-file.ts';
 import { SessionStore } from '../src/session/store.ts';
 
@@ -135,25 +136,35 @@ test('host notices do not start a new task and later follow-ups retain the initi
   assert.doesNotMatch(saved.requests, /Internal follow-up|ジョブ/);
 });
 
-test('an inline answer recovers once from a second input overflow without executing tools or writing a file', async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-inline-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const session = new SessionStore(path.join(root, 'sessions')).create(root, 'test');
-  session.append({ role: 'user', content: 'Summarize the saved minutes here.' });
-  session.recordCompaction(compactLocally(session.messages, undefined, 0)!, 0);
-  let calls = 0;
-  const model: Model = { id: 'test', async *stream(req): AsyncGenerator<ModelEvent> {
-    assert.deepEqual(req.tools, []);
-    if (++calls === 2) { yield { type: 'finish', stopReason: 'error', errorMessage: 'context_length_exceeded' }; return; }
-    yield { type: 'text-delta', text: calls === 1 ? '-' : 'The minutes record a postponement.' };
-    yield { type: 'finish', stopReason: 'stop' };
-  } };
-  const result = await finishCompactedTurn({ session, model, approval: allowed, signal: neverAbort, reasoning: null, onEvent() {},
-    write(text) { assert.equal(text, 'The minutes record a postponement.'); } });
-  assert.equal(result.outcome, 'complete');
-  assert.equal(calls, 3);
-  assert.deepEqual(fs.readdirSync(root), ['sessions']);
+test('the OpenCode input-overflow clause is sufficient and an output-token limit stays separate', () => {
+  assert.equal(isContextLimitError("more tokens than this model's maximum context length allows"), true);
+  assert.equal(isContextLimitError('Requested output exceeds the maximum output token limit.'), false);
 });
+
+for (const [provider, errorMessage] of [
+  ['control', 'context_length_exceeded'],
+  ['OpenCode', "Your request resulted in more tokens than this model's maximum context length allows. Please reduce the length of the messages or run compaction."],
+]) {
+  test('an inline answer recovers once from a second input overflow without executing tools or writing a file (' + provider + ')', async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-inline-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const session = new SessionStore(path.join(root, 'sessions')).create(root, 'test');
+    session.append({ role: 'user', content: 'Summarize the saved minutes here.' });
+    session.recordCompaction(compactLocally(session.messages, undefined, 0)!, 0);
+    let calls = 0;
+    const model: Model = { id: 'test', async *stream(req): AsyncGenerator<ModelEvent> {
+      assert.deepEqual(req.tools, []);
+      if (++calls === 2) { yield { type: 'finish', stopReason: 'error', errorMessage }; return; }
+      yield { type: 'text-delta', text: calls === 1 ? '-' : 'The minutes record a postponement.' };
+      yield { type: 'finish', stopReason: 'stop' };
+    } };
+    const result = await finishCompactedTurn({ session, model, approval: allowed, signal: neverAbort, reasoning: null, onEvent() {},
+      write(text) { assert.equal(text, 'The minutes record a postponement.'); } });
+    assert.equal(result.outcome, 'complete');
+    assert.equal(calls, 3);
+    assert.deepEqual(fs.readdirSync(root), ['sessions']);
+  });
+}
 
 test('a header timeout retries only once and only before the model has produced output', async () => {
   for (const mode of ['recovered', 'persistent', 'partial']) {
