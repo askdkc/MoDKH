@@ -10,6 +10,7 @@ import { ResponsesApiModel } from '../src/model/chatgpt/responses.ts';
 import { ToolRegistry, defaultTools } from '../src/tools/registry.ts';
 import { runAgentLoop } from '../src/agent/loop.ts';
 import { MODKH_SKILL_BINDING, readBundledSkill } from '../src/agent/bundled-skills.ts';
+import { japaneseSkillSection } from '../src/agent/skills.ts';
 import type { AgentMessage } from '../src/agent/types.ts';
 
 test('Responses API アダプターが偽SSEでストリーミング+関数往復を完走する', async () => {
@@ -74,8 +75,8 @@ test('Responses API アダプターが偽SSEでストリーミング+関数往�
     assert.equal(first['store'], false);
     // 日本語の依頼ではホスト指示にルーターと日本語スキルが追加される。
     const instructions = 'テスト用指示\n\n' + MODKH_SKILL_BINDING
-      + `\n[kiokuko-soul]\n${readBundledSkill('kiokuko-soul')}\n`
-      + `\n[natural-japanese-output]\n${readBundledSkill('natural-japanese-output')}\n`;
+      + japaneseSkillSection()
+      + `\n[kiokuko-soul]\n${readBundledSkill('kiokuko-soul')}\n`;
     assert.equal(first['instructions'], instructions);
     const [namespace] = first['tools'] as { type: string; name: string; tools: { type: string; name: string; strict: boolean }[] }[];
     assert.equal(namespace.type, 'namespace');

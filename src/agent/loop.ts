@@ -14,7 +14,7 @@ import { readFileTool, readPageKey } from '../tools/files.ts';
 import { fetchUrlTool } from '../tools/web.ts';
 import { resolveInRoot } from '../tools/guard.ts';
 import { runCommandTool } from '../tools/run.ts';
-import { prepareSkillContext, type SkillContext } from './skills.ts';
+import { japaneseSkillSection, needsJapaneseGuidance, prepareSkillContext, type SkillContext } from './skills.ts';
 import { projectCompacted, type CompactionState } from './compaction.ts';
 import { collectWorkProgress, interruptionDetail, reportChecks } from './work-progress.ts';
 import { RepeatedReads } from './read-history.ts';
@@ -49,7 +49,7 @@ export interface AgentLoopOptions {
   /** One state per live CLI session; isolated by model instance and not serialized. */
   continuationState?: WeakMap<AgentMessage, { model: Model; value: ProviderContinuation }>;
   /** Embedders can disable automatic purpose-specific guidance. */
-  skills?: boolean;
+  skills?: boolean | 'preassembled';
   /**
    * Prepared guidance for this turn. Supplying it pins the text for the whole loop instead of
    * re-deriving it from the first user message; the CLI renders it once per session turn so the
@@ -221,10 +221,12 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
   if (opts.signal.aborted) return { outcome: 'interrupted' };
   const initial = opts.taskStart === undefined ? messages.findLast(message => message.role === 'user') : messages[opts.taskStart];
   const task = initial?.role === 'user' ? initial : undefined;
-  const skills = opts.skills === false ? undefined : (opts.skillContext ?? prepareSkillContext(task?.content ?? '', opts.root));
+  const skills = opts.skills === false || opts.skills === 'preassembled' ? undefined : (opts.skillContext ?? prepareSkillContext(task?.content ?? '', opts.root));
   if (skills) opts.hooks?.onSkillContext?.(skills);
   const guidance = modelInstructions(opts.model.id) + (skills?.text ?? '');
   const system = guidance ? (opts.system ?? '') + guidance : opts.system;
+  let japanese = opts.skills !== false && task && needsJapaneseGuidance(task.content) ? japaneseSkillSection() : '';
+  const withLanguage = (base: string | undefined) => japanese && !base?.includes(japanese) ? (base ?? '') + japanese : base;
   // The provider sees the projection; the transcript keeps the full text for audit and replay safety.
   let compaction = opts.compaction;
   const taskStart = task ? messages.indexOf(task) : messages.length;
@@ -284,7 +286,11 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
   };
   const appendFollowups = (): boolean => {
     const followups = opts.takeFollowups?.() ?? [];
-    for (const message of followups) append(typeof message === 'string' ? { role: 'user', content: message } : message);
+    for (const message of followups) {
+      const user = typeof message === 'string' ? { role: 'user' as const, content: message } : message;
+      append(user);
+      if (!japanese && opts.skills !== false && isUserRequest(user) && needsJapaneseGuidance(user.content)) japanese = japaneseSkillSection();
+    }
     if (followups.length) {
       stalls = newStallTracker();
       repairs = new RepairAttempts();
@@ -318,7 +324,7 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
     recoveryScope = undefined;
     let reporting = false;
     try {
-      const next = await opts.autoCompact?.(requestMessages(), scope?.system ?? system, toolSpecs);
+      const next = await opts.autoCompact?.(requestMessages(), withLanguage(scope?.system ?? system), toolSpecs);
       if (next && 'outcome' in next) return next;
       compaction = next ?? compaction;
       if (opts.signal.aborted) return { outcome: 'interrupted' };
@@ -338,7 +344,7 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
         } } : {}),
         ...(opts.promptCacheKey ? { promptCacheKey: opts.promptCacheKey } : {}),
         tools: reporting ? [] : recoveredReceipts ? toolSpecs.filter(tool => recoveryTools.has(tool.name)) : scope ? toolSpecs.filter(tool => tool.name === scope.tool) : toolSpecs,
-        system: reporting ? (system ?? '') + '\nReport the requested results now, using the saved files and observed checks. Include the limits of that evidence.' : scope?.system ?? system,
+        system: withLanguage(reporting ? (system ?? '') + '\nReport the requested results now, using the saved files and observed checks. Include the limits of that evidence.' : scope?.system ?? system),
         ...(opts.reasoning ? { reasoning: opts.reasoning } : {}),
       };
       for await (const ev of streamWithReconnect(opts.model, request, opts.signal, delayMs => {

@@ -149,12 +149,13 @@ for (const [provider, errorMessage] of [
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-inline-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const session = new SessionStore(path.join(root, 'sessions')).create(root, 'test');
-    session.append({ role: 'user', content: 'Summarize the saved minutes here.' });
+    session.append({ role: 'user', content: '保存した議事録をここで要約して。' });
     session.recordCompaction(compactLocally(session.messages, undefined, 0)!, 0);
     let calls = 0;
     const model: Model = { id: 'test', async *stream(req): AsyncGenerator<ModelEvent> {
       assert.deepEqual(req.tools, []);
-      if (++calls === 2) { yield { type: 'finish', stopReason: 'error', errorMessage }; return; }
+      if (++calls > 1) assert.match(req.system!, /\[natural-japanese-output\]/);
+      if (calls === 2) { yield { type: 'finish', stopReason: 'error', errorMessage }; return; }
       yield { type: 'text-delta', text: calls === 1 ? '-' : 'The minutes record a postponement.' };
       yield { type: 'finish', stopReason: 'stop' };
     } };

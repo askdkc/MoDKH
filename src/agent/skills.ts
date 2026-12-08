@@ -52,6 +52,16 @@ function matches(task: string, keyword: string): boolean {
   return task.toLowerCase().includes(keyword.toLowerCase());
 }
 
+const JAPANESE_SKILL = 'natural-japanese-output';
+const JAPANESE_RULE = '日本語の依頼には natural-japanese-output を必ず適用する。まず、最新の依頼が指定した出力言語で答える。「英語で」と頼まれたら回答を英語で書く。言語の指定がなければ依頼者の言語で答える。日本語で書く本文・見出し・箇条書きは、送信前に読み直し、混ざった中国語の単語や言い回しを自然な日本語に直す。引用・固有名詞・コードは原文を保つ。';
+export function needsJapaneseGuidance(task: string): boolean {
+  return /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(task) || matches(task, 'Japanese');
+}
+
+export function japaneseSkillSection(body = readBundledSkill(JAPANESE_SKILL)): string {
+  return `\n[${JAPANESE_SKILL}]\n${body}\n\n${JAPANESE_RULE}\n`;
+}
+
 /** Explicit mentions precede deterministic task matches; no paid classifier call. */
 export function selectTaskSkills(task: string, catalog: readonly TaskSkill[]): TaskSkill[] {
   const mentions = new Set([...task.matchAll(/\$([a-z][a-z0-9-]*)/g)].map(match => match[1]));
@@ -116,9 +126,15 @@ function localCatalog(root: string, warnings: string[], builtin: readonly TaskSk
 /** Keep delivered instructions verbatim, adding whole sections within the session budget. */
 export function mergeSkillContext(previous: SkillContext | undefined, next: SkillContext): SkillContext {
   if (!previous?.text) return next;
+  const japanese = next.sections.find(section => section.name === JAPANESE_SKILL);
+  const warnings = [...next.warnings];
+  // Rebuild from this turn only when keeping the cached prefix would omit mandatory guidance.
+  if (japanese && !previous.selected.includes(JAPANESE_SKILL)
+    && previous.bytes + Buffer.byteLength(japanese.text) > SKILL_CONTEXT_BYTES) {
+    [previous, next] = [next, previous];
+  }
   let { text, bytes } = previous;
   const sections = [...previous.sections];
-  const warnings = [...next.warnings];
   for (const section of next.sections) {
     if (previous.selected.includes(section.name)) continue;
     const size = Buffer.byteLength(section.text);
@@ -171,11 +187,11 @@ export function prepareSkillContext(task: string, root: string, options: { inclu
   const coding = CODING.some(word => matches(task, word));
   if (coding) for (const name of CODING_CORE) names.add(name);
   if (matches(task, 'review') || matches(task, 'レビュー')) names.add('kiokuko-single-purpose-functions');
-  if (/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(task) || matches(task, 'Japanese')) names.add('natural-japanese-output');
+  if (needsJapaneseGuidance(task)) names.add(JAPANESE_SKILL);
   if (selectTaskSkills(task, catalog.filter(skill => skill.name === uiSkill)).length) names.add(uiSkill);
   if (names.size) names.add('kiokuko-soul');
   // Host entry and mandatory code guidance precede optional specialists; no top-three cutoff on core contracts.
-  const order = ['kiokuko-soul', uiSkill, ...forced, ...CODING_CORE, ...optional.map(skill => skill.name), 'natural-japanese-output'];
+  const order = [JAPANESE_SKILL, 'kiokuko-soul', uiSkill, ...forced, ...CODING_CORE, ...optional.map(skill => skill.name)];
   const selected = [...new Set(order)].filter(name => names.has(name)).map(name => catalog.find(skill => skill.name === name)).filter((skill): skill is TaskSkill => !!skill);
   const header = '\n\n' + MODKH_SKILL_BINDING;
   let text = '';
@@ -187,7 +203,7 @@ export function prepareSkillContext(task: string, root: string, options: { inclu
     catch { warnings.push(`${skill.name}: 本文を安全に読めないため省略`); continue; }
     if (!body.trim()) { warnings.push(`${skill.name}: 本文が空のため省略`); continue; }
     if (bodies.has(body)) continue;
-    const section = `\n[${skill.name}]\n${body}\n`;
+    const section = skill.name === JAPANESE_SKILL ? japaneseSkillSection(body) : `\n[${skill.name}]\n${body}\n`;
     if (Buffer.byteLength((text || header) + section) > SKILL_CONTEXT_BYTES) {
       warnings.push(`${skill.name}: 注入上限を超えるため本文全体を省略`); continue;
     }

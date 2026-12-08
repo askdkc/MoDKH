@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import { FixedModel, type FixedStep } from '../src/model/fixed.ts';
 import { ToolRegistry, defaultTools } from '../src/tools/registry.ts';
+import { japaneseSkillSection } from '../src/agent/skills.ts';
 import { runAgentLoop } from '../src/agent/loop.ts';
 import type { AgentMessage, ApprovalGate, ApprovalRequest, ToolResult } from '../src/agent/types.ts';
 
@@ -111,7 +112,7 @@ test('pinned skill context keeps the system prompt byte-identical across tool st
     });
     assert.ok(model.requests.length >= 2, 'the loop issued more than one request');
     for (const request of model.requests) {
-      assert.equal(request.system, `STABLE${pinned.text}`, 'the provider sees the same prefix every step');
+      assert.equal(request.system, `STABLE${pinned.text}${japaneseSkillSection()}`, 'the provider sees the same prefix every step');
     }
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

@@ -797,7 +797,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
         } : {}),
         analyze,
         maxTurns,
-        skills: false, // The CLI already assembled the session guidance and per-turn memory.
+        skills: 'preassembled', // The CLI already assembled the session guidance and per-turn memory.
         jobs,
         ...(reasoningLevel ? { reasoning: reasoningLevel } : {}),
       }) : directOutcome;

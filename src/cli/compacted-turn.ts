@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { clip } from '../agent/compaction.ts';
 import type { TurnResult } from '../agent/loop.ts';
+import { japaneseSkillSection, needsJapaneseGuidance } from '../agent/skills.ts';
 import { savedResults, savedText } from '../agent/saved-results.ts';
 import { isUserRequest, type AgentMessage } from '../agent/types.ts';
 import type { ApprovalGate, Model, ModelEvent, ModelRequest, ReasoningLevel } from '../agent/types.ts';
@@ -70,6 +71,7 @@ async function compose(opts: DeliveryOptions, saved: ReturnType<typeof savedResu
   if (relative && !namedByUser(saved.taskMessages, relative, session.cwd) && ![...saved.writtenFiles].some(matches)
     && !(relative === 'report.md' && before === null)) throw new Error('依頼で指定されたレポートの保存先を確認できません: ' + relative);
   if (session.reportTarget === undefined) session.recordReportTarget(relative ?? null);
+  const language = saved.taskMessages.some(message => needsJapaneseGuidance(message.content)) ? japaneseSkillSection() : '';
   let correction: string | undefined;
   for (;;) {
     let visible = new Set<number>();
@@ -92,7 +94,7 @@ async function compose(opts: DeliveryOptions, saved: ReturnType<typeof savedResu
           + 'Line ranges are inclusive and refer to the numbered snapshot. Empty replacement deletes those lines. '
           + 'Integrate changes into the paragraph the user identified. Remove superseded working notes about this task. Keep other findings and citations intact. '
           + 'Use {"append":"final section text"} only if a new section belongs at the end. Use {"unchanged":true} only if the document already satisfies the request in the specified place. '
-          + 'The host applies your edits and verifies the file.' : 'Return only the finished answer or document, ready for delivery.'),
+          + 'The host applies your edits and verifies the file.' : 'Return only the finished answer or document, ready for delivery.') + language,
       [{ role: 'user', content: context, ...(!omitImages && saved.images ? { images: saved.images } : {}) }, ...(omitImages ? [] : saved.imagePair)]);
     }, signal, opts.onEvent);
     signal.throwIfAborted();

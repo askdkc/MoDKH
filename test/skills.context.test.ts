@@ -160,3 +160,42 @@ test('an opt-in skill keeps its slot without keywords and can be removed again',
   assert.ok(!unknown.selected.includes('not-installed'));
   assert.match(unknown.warnings.join('\n'), /not-installed/);
 });
+
+test('Japanese guidance is mandatory even when earlier turns have filled the skill budget', t => {
+  const root = fixture(t);
+  const names = ['one', 'two', 'three', 'four'];
+  catalog(root, names.map(name => entry(name)));
+  for (const name of names) fs.writeFileSync(path.join(root, name + '.md'), name.padEnd(10.5 * 1024, '.'));
+  const first = prepareSkillContext('$one $two $three', root);
+  const full = mergeSkillContext(first, prepareSkillContext('$four', root));
+  assert.ok(names.every(name => full.selected.includes(name)));
+  const next = prepareSkillContext('この処理を説明して', root);
+  const merged = mergeSkillContext(full, next);
+  assert.ok(merged.selected.includes('natural-japanese-output'));
+  assert.match(merged.text, /中国語/);
+  assert.ok(merged.bytes <= SKILL_CONTEXT_BYTES);
+});
+
+test('a Japanese follow-up during an English turn adds mandatory guidance once', async t => {
+  const root = fixture(t);
+  let waiting = false;
+  const model = new FixedModel([
+    [{ type: 'tool-call', call: { id: 'r', name: 'probe', args: {} } }, { type: 'finish', stopReason: 'tool-calls' }],
+    [{ type: 'text-delta', text: '完了しました。' }, { type: 'finish', stopReason: 'stop' }],
+  ]);
+  const registry = new ToolRegistry([{ name: 'probe', description: '', parameters: {}, readOnly: true,
+    execute: async () => { waiting = true; return 'ok'; } }]);
+  const result = await runAgentLoop([{ role: 'user', content: 'check this' }], {
+    model, registry, root, skills: 'preassembled', system: 'BASE_POLICY', signal: new AbortController().signal,
+    approval: { approve: async () => true },
+    takeFollowups() {
+      if (!waiting) return [];
+      waiting = false;
+      return ['結果を教えて'];
+    },
+  });
+  assert.equal(result.outcome, 'complete');
+  assert.equal(model.requests[0].system, 'BASE_POLICY');
+  assert.equal(model.requests[1].system?.split('[natural-japanese-output]').length, 2);
+  assert.match(model.requests[1].system!, /中国語/);
+});
