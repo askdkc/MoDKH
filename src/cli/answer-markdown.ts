@@ -12,8 +12,8 @@ function inline(tokens: Token[], palette: Palette, styles: string[]): string {
       case 'em': return inline(token.tokens ?? [], palette, [...styles, '3']);
       case 'del': return inline(token.tokens ?? [], palette, [...styles, '9']);
       case 'link': {
-        const label = inline(token.tokens ?? [], palette, [...styles, '4']);
-        return token.href && token.href !== token.text ? `${label} (${token.href})` : label;
+        const label = inline(token.tokens ?? [], palette, [...styles, '4', palette.accent]);
+        return token.href && token.href !== token.text ? label + paint(` (${token.href})`, palette.reasoning) : label;
       }
       case 'codespan': return paint(token.text, [...styles, palette.codeKeyword].join(';'));
       case 'escape': return paint(token.text, styles.join(';'));
@@ -26,12 +26,20 @@ function inline(tokens: Token[], palette: Palette, styles: string[]): string {
 export function answerMarkdown(line: string, palette: Palette): string {
   if (/^( {4}|\t)/.test(line)) return line;
   const quote = /^( {0,3})> ?(.*)$/.exec(line);
-  if (quote) return quote[1] + paint('│ ', palette.accent) + inline(Lexer.lexInline(quote[2]), palette, ['3']);
+  if (quote) return quote[1] + paint('│ ', palette.reasoning) + inline(Lexer.lexInline(quote[2]), palette, [palette.reasoning]);
   const task = /^( {0,3})[-+*] \[([ xX])\](?:\s+|$)(.*)$/.exec(line);
   if (task) return task[1] + paint(task[2] === ' ' ? '☐ ' : '☑ ', palette.accent) + inline(Lexer.lexInline(task[3]), palette, []);
   if (/^ {0,3}(?:(?:- *){3,}|(?:\* *){3,}|(?:_ *){3,})$/.test(line)) return paint('────────', palette.reasoning);
-  const heading = /^ {0,3}#{1,6}(?:\s+|$)/.exec(line);
-  const body = heading ? line.slice(heading[0].length).replace(/\s+#+\s*$/, '')
-    : line.replace(/^(\s*)[-+*] (?=\S)/, '$1• ');
-  return inline(Lexer.lexInline(body), palette, heading ? [palette.heading] : []);
+  const heading = /^ {0,3}(#{1,6})(?:\s+|$)/.exec(line);
+  if (heading) {
+    const title = line.slice(heading[0].length).replace(/\s+#+\s*$/, '');
+    const styles = heading[1] === '#' ? [palette.heading, palette.accent] : [palette.heading];
+    return inline(Lexer.lexInline(title), palette, styles);
+  }
+  const item = /^( {0,3})([-+*]|\d{1,9}[.)]) (?=\S)/.exec(line);
+  if (item) {
+    const marker = /^\d/.test(item[2]) ? item[2] : '•';
+    return item[1] + paint(marker + ' ', palette.accent) + inline(Lexer.lexInline(line.slice(item[0].length)), palette, []);
+  }
+  return inline(Lexer.lexInline(line), palette, []);
 }

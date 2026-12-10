@@ -130,10 +130,14 @@ test('shell cards keep literal output readable on dark and light backgrounds', (
 test('answer Markdown styles prose while keeping fenced examples literal', () => {
   const c = new TranscriptColorizer();
   const answer = (line: string) => c.line(line, palette, 'answer');
+  assert.equal(answer('# 検証結果'), '\x1b[1;36m検証結果\x1b[0m');
+  assert.equal(answer('- 確認項目'), '\x1b[36m• \x1b[0m確認項目');
+  assert.equal(answer('2. 手順'), '\x1b[36m2. \x1b[0m手順');
+  assert.equal(answer('[仕様](https://example.org)'), '\x1b[4;36m仕様\x1b[0m\x1b[90m (https://example.org)\x1b[0m');
   assert.equal(answer('## 動作確認'), '\x1b[1m動作確認\x1b[0m');
   assert.equal(answer('**都度の許可なし**で `browse` を使う'),
     '\x1b[1m都度の許可なし\x1b[0mで \x1b[94mbrowse\x1b[0m を使う');
-  assert.equal(answer('> **重要**'), '\x1b[36m│ \x1b[0m\x1b[3;1m重要\x1b[0m');
+  assert.equal(answer('> **重要**'), '\x1b[90m│ \x1b[0m\x1b[90;1m重要\x1b[0m');
   assert.equal(answer('- [x] 完了'), '\x1b[36m☑ \x1b[0m完了');
   assert.equal(answer('---'), '\x1b[90m────────\x1b[0m');
   assert.equal(answer('````md'), '');

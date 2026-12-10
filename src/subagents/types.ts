@@ -2,6 +2,7 @@ export interface DelegationRequest {
   pluginId: string;
   task: string;
   context?: string;
+  review?: import('./review.ts').DiffReview;
   behaviorChange?: { before: string; after: string };
   targetPaths?: string[];
   formalInput?: { path: string; config?: string };

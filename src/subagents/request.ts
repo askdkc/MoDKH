@@ -1,3 +1,4 @@
+import { parseReview, reviewerId } from './review.ts';
 import type { ToolCall } from '../agent/types.ts';
 import { createHash } from 'node:crypto';
 import { fields, object, pluginId, text } from '../plugins/package.ts';
@@ -6,6 +7,11 @@ import type { DelegationRequest } from './types.ts';
 /** Canonical field order is shared by admission and durable receipt recovery. */
 export function parseDelegation(value: unknown): DelegationRequest {
   const raw = object(value);
+  if (raw.review !== undefined) {
+    fields(raw, ['pluginId', 'review']);
+    if (raw.pluginId !== reviewerId) throw new Error('Diff review requires ' + reviewerId);
+    return { pluginId: reviewerId, task: '差分の独立レビュー', review: parseReview(raw.review) };
+  }
   fields(raw, ['pluginId', 'task', 'context', 'targetPaths', 'formalInput', 'behaviorChange']);
   const request: DelegationRequest = { pluginId: pluginId(raw.pluginId), task: text(raw.task, 'task', 32768) };
   if (raw.context !== undefined) request.context = text(raw.context, 'context', 131072);

@@ -35,9 +35,10 @@ test('/agents shows parent1+child2, validates limits and restores the saved limi
   assert.match(switched, /子4 = 最大5[\s\S]*子12 = 最大13[\s\S]*子2 = 最大3/);
 });
 
-test('CLI parent reads independently while two child API requests are live and integrates both durable results', async t => {
+test('CLI parent checks its work while independent diff reviews are live and collects both reports', async t => {
   const f = fixture(t);
   fs.writeFileSync(path.join(f.root, 'parent.txt'), 'PARENT_INDEPENDENT_EVIDENCE');
+  const review = (scope: string) => ({ diff: '+return false;', acceptanceCriteria: 'return true when active', scope });
   const children: { task: string; res: http.ServerResponse }[] = [];
   let parentStep = 0, active = 0, peak = 0, parentWorked = false;
   const parentRequests: string[] = [];
@@ -55,16 +56,19 @@ test('CLI parent reads independently while two child API requests are live and i
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString());
     const task = body.messages.find((m: { role: string }) => m.role === 'user')?.content;
-    if (task === 'Inspect left' || task === 'Inspect right') {
-      children.push({ task, res });
+    if (task.startsWith('{')) {
+      const packet = JSON.parse(task);
+      assert.deepEqual(packet, review(packet.scope));
+      assert.equal((body.tools ?? []).length, 0);
+      children.push({ task: packet.scope, res });
       return;
     }
     parentRequests.push(JSON.stringify(body.messages));
     if (++parentStep === 1) {
       const launch = body.tools.find((tool: { function: { name: string } }) => tool.function.name === 'start_subagent');
       advertisedPluginIds = launch?.function.parameters.properties.pluginId.enum ?? [];
-      send(res, { tool_calls: [call('left', 'start_subagent', { pluginId: 'modkh-explorer', task: 'Inspect left' }),
-        call('right', 'start_subagent', { pluginId: 'modkh-explorer', task: 'Inspect right' }, 1)] }, true);
+      send(res, { tool_calls: [call('left', 'start_subagent', { pluginId: 'modkh-explorer', review: review('left.ts') }),
+        call('right', 'start_subagent', { pluginId: 'modkh-explorer', review: review('right.ts') }, 1)] }, true);
     } else if (parentStep === 2) {
       send(res, { tool_calls: [call('own-work', 'read_file', { path: 'parent.txt' })] }, true);
     } else {
@@ -72,7 +76,7 @@ test('CLI parent reads independently while two child API requests are live and i
       for (let i = 0; children.length < 2 && i < 200; i++) await new Promise(resolve => setTimeout(resolve, 5));
       parentWorked ||= children.length === 2 && children.every(child => !child.res.writableEnded)
         && JSON.stringify(body.messages).includes('PARENT_INDEPENDENT_EVIDENCE');
-      for (const child of children) if (!child.res.writableEnded) send(child.res, { content: `${child.task} verified fixture result` });
+      for (const child of children) if (!child.res.writableEnded) send(child.res, { content: JSON.stringify({ findings: [{ evidence: '+return false;', problem: `${child.task} returns false for active inputs` }] }) });
       send(res, { content: 'Integrated available evidence' });
     }
   }).listen(0, '127.0.0.1');
@@ -83,7 +87,7 @@ test('CLI parent reads independently while two child API requests are live and i
   child.stdout.on('data', bytes => output += bytes);
   child.stderr.on('data', bytes => output += bytes);
   const timer = setTimeout(() => child.kill('SIGKILL'), 20000);
-  child.stdin.end('Investigate both parts while checking parent.txt, then integrate the evidence.\n/exit\n');
+  child.stdin.end('Review both diffs while checking parent.txt, then integrate the evidence.\n/exit\n');
   try {
     const [code] = await once(child, 'close');
     assert.equal(code, 0, output);
@@ -91,12 +95,9 @@ test('CLI parent reads independently while two child API requests are live and i
     assert.ok(!advertisedPluginIds.includes('code-explorer'));
     assert.equal(children.length, 2, output);
     assert.equal(parentWorked, true, output);
-    // The first request must guide tool selection even when spawn and parent reads share a batch.
-    assert.match(parentRequests[0], /報告の根拠が不足/);
-    assert.match(parentRequests[0], /境界値を実際の判定に入力し、結果を観測/);
-    assert.match(parentRequests[0], /実測と報告が食い違ったら、該当する分岐の行だけ/);
+    assert.ok(!advertisedPluginIds.includes('modkh-worker') && !advertisedPluginIds.includes('modkh-micro-ts-outline'));
     assert.equal(peak, 3, 'parent plus two children concurrently use the API');
-    assert.ok(parentRequests.some(r => r.includes('Inspect left verified fixture result') && r.includes('Inspect right verified fixture result')), output);
+    assert.ok(parentRequests.some(r => r.includes('left.ts returns false for active inputs') && r.includes('right.ts returns false for active inputs')), output);
     const logs = fs.readdirSync(path.join(f.home, 'sessions')).map(file => fs.readFileSync(path.join(f.home, 'sessions', file), 'utf8').trim().split('\n').map(line => JSON.parse(line)));
     const parent = logs.find(events => !events[0].parentSessionId)!;
     assert.equal(parent.filter(e => e.type === 'delegation' && e.record.state === 'finished' && e.record.result.status === 'completed').length, 2);

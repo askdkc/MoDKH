@@ -86,14 +86,9 @@ const DELEGATED_INVESTIGATION =
 
 const SYSTEM_PROMPT =
   'あなたは端末で動くコーディング支援です。'
-  + '委譲前に子の具体的な担当・成果物と、親自身が並行して進める仕事を決める。'
-  + '独立した作業を分担できる場合は list_subagents で担当を確認し start_subagent で起動する。'
-  + '単独の子を起動して待つだけなら原則として自分で作業する。専門担当の権限が必要な場合は例外とする。'
-  + '子の起動は完了ではない。空き枠の範囲で複数の子を統括し、親も独立した調査・比較・統合を進める。'
-  + 'list_subagent_runs で状態、subagent_output で結果を取得し、不要な子は cancel_subagent で停止する。'
-  + '依存する仕事しか残っていない場合にだけ待機する。編集対象を分け、同じ作業を重複させない。'
-  + DELEGATED_INVESTIGATION
-  + '親が全体の統合・検証・完了判定を行う。'
+  + '通常の修正では親が再現テストを書き、失敗を確かめ、実装して検証まで行う。言語別の解析も現在の権限・承認で使えるツールを親が直接呼ぶ。'
+  + '独立レビューが必要なときだけ、実際の差分・合格条件・対象範囲を review にまとめ、modkh-explorer に渡す。会話や作業メモは含めない。'
+  + 'subagent_output または完了通知で根拠付きの指摘を受け取り、親が指摘を確かめて修正・再検証し、完了を判断する。'
   + '作業ルート内のファイルを読み、変更は edit_file / create_file、確認は run_command を使う。ファイルツールは作業ルート内に制限される。'
   + '3Dゲームの制作ではプレイヤーの入力・カメラ・画面の変化を実機で確かめる。写実的なキャラクターは既存のモデル・テクスチャと利用条件を調べ、指定された体形・顔立ち・材質をレンダーで確認する。'
   + 'run_command は1回ごとに新しいシェルで動く。cd は次の呼び出しに残らないので cwd を指定し、'
@@ -645,8 +640,13 @@ export async function runChat(opts: ChatOptions): Promise<void> {
       };
       const turnSkills = !direct && !lisp?.headInstruction ? prepareSkillContext(input, cwd, pstackEnabled ? { include: ['pstack'] } : {}) : undefined;
       const formalPlan = !direct && (pstackEnabled || turnSkills?.selected.includes('pstack')) ? pstackFormalChecks(cwd, args['lean-contract'], boundInputs) : undefined;
-      const registry = new ToolRegistry([...parentTools, ...subagentTools(subagents), ...(formalPlan ? [formalPlan.tool] : [])], () => ui.setTurnToolCount?.(++turnToolCount));
-      const directOutcome = direct && await runDirectAgent(direct, session, registry, cwd, ac.signal, approval, ui);
+      const countTool = () => ui.setTurnToolCount?.(++turnToolCount);
+      const registry = new ToolRegistry([
+        ...parentTools, ...subagentTools(subagents, lisp ? 'explicit' : 'ordinary'), ...(formalPlan ? [formalPlan.tool] : []),
+      ], countTool);
+      // A manual launch authorizes this call only. Queued followups use the model's normal registry.
+      const directOutcome = direct && await runDirectAgent(direct, session,
+        new ToolRegistry(subagentTools(subagents), countTool), cwd, ac.signal, approval, ui);
       const continueInChat = !directOutcome || (directOutcome.outcome === 'complete' && followups.length > 0 && !ac.signal.aborted);
       if (turnSkills && !lisp) sessionSkills = mergeSkillContext(sessionSkills, turnSkills);
       const guidance = lisp ? turnSkills : sessionSkills;

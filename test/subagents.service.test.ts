@@ -59,6 +59,65 @@ test('both delegation tools advertise only enabled plugin IDs to the parent', as
   assert.equal(f.parent.delegations().length, 0);
 });
 
+test('ordinary delegation only starts a diff reviewer or a host verifier with fixed inputs', async t => {
+  const f = fixture(t);
+  const review = { diff: '@@ -1 +1 @@\n-return a + b;\n+return a - b;', acceptanceCriteria: 'add(2, 3) returns 5', scope: 'sum.ts' };
+  const findings = { findings: [{ evidence: '+return a - b;', problem: 'add(2, 3) returns -1 instead of 5.' }] };
+  const child = new FixedModel([[{ type: 'text-delta', text: JSON.stringify(findings) }, { type: 'finish', stopReason: 'stop' }]]);
+  const service = new SubagentService({ ...f.opts, connection: () => ({ ref: 'fixed/scripted', create: () => child }) });
+  const registry = new ToolRegistry(subagentTools(service, 'ordinary'));
+  const call = (name: string, args: Record<string, unknown>) =>
+    registry.executeOne({ id: String(++count), name, args }, { root: f.root, signal: new AbortController().signal, approval: f.opts.approval });
+  let count = 0;
+  const ids = JSON.parse((await call('list_subagents', {})).output).map((d: { id: string }) => d.id);
+  assert.ok(!ids.includes('modkh-micro-ts-outline') && !ids.includes('modkh-worker'));
+  for (const name of ['start_subagent', 'run_subagent']) {
+    for (const args of [request, { pluginId: 'modkh-worker', task: 'Edit sum.ts' },
+      { pluginId: 'modkh-micro-ts-outline', task: 'Inspect sum.ts' },
+      { pluginId: 'modkh-micro-goki', task: 'Use the model' },
+      { pluginId: 'modkh-explorer', review, context: 'private notes' },
+      { pluginId: 'modkh-explorer', review: { ...review, history: 'private notes' } },
+      { pluginId: 'modkh-explorer', review: { ...review, diff: '  ' } }]) {
+      assert.equal((await call(name, args)).status, 'error');
+    }
+  }
+  assert.equal(f.parent.delegations().length, 0);
+  f.parent.append({ role: 'user', content: 'private parent history' });
+  const args = { pluginId: 'modkh-explorer', review };
+  const result = await call('run_subagent', args);
+  assert.equal(result.status, 'ok', result.output);
+  assert.deepEqual(JSON.parse(JSON.parse(result.output).text), findings);
+  assert.deepEqual(child.requests[0].tools, []);
+  assert.deepEqual(child.requests[0].messages.map(m => m.role === 'user' && JSON.parse(m.content)), [review]);
+  assert.doesNotMatch(child.requests[0].system ?? '', /private parent history/);
+  assert.deepEqual(f.parent.delegations()[0].effectiveTools, []);
+});
+
+test('a reviewer can quote source text and use a JSON code block', async t => {
+  const f = fixture(t);
+  const report = { findings: [{ evidence: 'return a - b;', problem: 'sum(2, 3) returns -1.' }] };
+  const answer = ['```json', JSON.stringify(report), '```'].join('\n');
+  const child = new FixedModel([[{ type: 'text-delta', text: answer }, { type: 'finish', stopReason: 'stop' }]]);
+  const service = new SubagentService({ ...f.opts, connection: () => ({ ref: 'fixed/scripted', create: () => child }) });
+  const review = { diff: '+  return a - b;\r\n', scope: 'sum.ts', acceptanceCriteria: 'Return the sum' };
+  const result = await (await service.start({ pluginId: 'modkh-explorer', review }, owner())).result;
+  assert.equal(result.status, 'completed', result.diagnostic);
+  assert.deepEqual(JSON.parse(result.text), report);
+});
+
+test('a review finding without evidence in the supplied diff is rejected', async t => {
+  const f = fixture(t);
+  const child = new FixedModel([[{ type: 'text-delta', text: '{"findings":[{"problem":"broken","evidence":"invented line"}]}' }, { type: 'finish', stopReason: 'stop' }]]);
+  const service = new SubagentService({ ...f.opts, connection: () => ({ ref: 'fixed/scripted', create: () => child }) });
+  const review = { diff: '+return 1;', scope: 'sum.ts', acceptanceCriteria: 'return the sum' };
+  const result = await new ToolRegistry(subagentTools(service, 'ordinary')).executeOne({
+    id: 'review', name: 'run_subagent', args: { pluginId: 'modkh-explorer', review },
+  }, { root: f.root, signal: new AbortController().signal, approval: f.opts.approval });
+  assert.equal(result.status, 'error');
+  assert.match(JSON.parse(result.output).diagnostic, /差分/);
+  assert.equal(JSON.parse(result.output).text, '');
+});
+
 test('child owns a fresh model and history; exact replay never executes again', async t => {
   const f = fixture(t);
   f.parent.append({ role: 'user', content: 'parent-only-private' });

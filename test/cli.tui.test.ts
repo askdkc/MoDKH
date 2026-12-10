@@ -100,15 +100,15 @@ test('public CLI terminal path: logo → completion → model providers → conn
       if (last.content === 'delegate' || last.content === 'delegate-stop') {
         send({ role: 'assistant', tool_calls: [{
           index: 0, id: last.content, type: 'function', function: {
-            name: 'run_subagent', arguments: JSON.stringify({ pluginId: 'modkh-explorer', task: `inspect fixture for ${last.content}` }),
+            name: 'run_subagent', arguments: JSON.stringify({ pluginId: 'modkh-explorer', review: { diff: '+return 1;', scope: 'app.ts', acceptanceCriteria: 'Return one' } }),
           },
         }] }, null);
         send({}, 'tool_calls'); res.end('data: [DONE]\n\n');
         return;
       }
-      if (last.content === 'inspect fixture for delegate' || last.content === 'inspect fixture for delegate-stop') {
+      if (last.role === 'user' && last.content.startsWith('{') && JSON.parse(last.content).scope === 'app.ts') {
         releaseChild = () => {
-          send({ role: 'assistant', content: 'CHILD_RESULT' }, null);
+          send({ role: 'assistant', content: '{"findings":[]}' }, null);
           send({}, 'stop'); res.end('data: [DONE]\n\n');
         };
         res.flushHeaders();
@@ -119,7 +119,7 @@ test('public CLI terminal path: logo → completion → model providers → conn
         const receipt = request.messages.at(-2);
         assert.equal(last.content, '追加の依頼');
         assert.equal(receipt.role, 'tool');
-        assert.match(receipt.content, /CHILD_RESULT/);
+        assert.match(receipt.content, /findings/);
         send({ role: 'assistant', content: 'DELEGATION_RECOVERED' }, null);
         send({}, 'stop'); res.end('data: [DONE]\n\n');
         return;
@@ -238,7 +238,7 @@ test('public CLI terminal path: logo → completion → model providers → conn
     await wait('│ サブエージェント 1稼働 / 累計1');
     await wait(/│ モデル応答を待機中 · [1-9]\d*秒 +│/);
     assert.doesNotMatch(visible(), /ツール要求を受信中/);
-    assert.match(visible(), /│ inspect fixture for delegate +│/);
+    assert.match(visible(), /│ 差分の独立レビュー +│/);
     // Rendering the wait phase can precede arrival of the child request at the fixture.
     if (!releaseChild) await once(childRequests, 'started', { signal: AbortSignal.timeout(5000) });
     const beforeFollowup = requests.length;

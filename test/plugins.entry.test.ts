@@ -33,7 +33,7 @@ test('/agents is discoverable without connecting a model', () => {
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
-for (const mode of ['built-in', 'Lisp']) test(`normal chat dispatches ${mode} language roles and returns the declaration range`, async t => {
+for (const mode of ['built-in', 'Lisp']) test(`${mode} chat uses its own language analysis route and returns the declaration range`, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-default-moa-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const home = path.join(root, 'home');
@@ -51,17 +51,27 @@ for (const mode of ['built-in', 'Lisp']) test(`normal chat dispatches ${mode} la
     tool_calls: [{ index: 0, id, type: 'function', function: { name, arguments: JSON.stringify(args) } }],
   });
   const ask = (language: string, kind: string, task: string) => toolCall(`delegate-${language}`, 'run_subagent', {
-    pluginId: `${mode === 'built-in' ? 'modkh-' : ''}micro-${language}-${kind}`, task,
+    pluginId: `micro-${language}-${kind}`, task,
   });
-  const steps = [
+  const outline = toolCall('ts-outline', 'code_outline', { path: 'client.ts' });
+  const syntax = toolCall('js-syntax-search', 'code_syntax_search', { path: 'server.js', query: 'jsServer' });
+  const finish = { content: 'Both language results integrated' };
+  const check = (id: string) => toolCall(id, 'run_command', { command: 'node server.test.cjs' });
+  const steps = mode === 'built-in' ? [
+    outline, syntax,
+    toolCall('test', 'create_file', { path: 'server.test.cjs', content: "const assert = require('node:assert/strict');\nimport('./server.js').then(({jsServer}) => assert.equal(jsServer(), 'ready'));\n" }),
+    check('red'), toolCall('source', 'read_file', { path: 'server.js' }),
+    toolCall('fix', 'edit_file', { path: 'server.js', old_string: 'return "ok"', new_string: 'return "ready"' }),
+    check('green'), finish,
+  ] : [
     toolCall('roles', 'list_subagents', {}),
     ask('ts', 'outline', 'Outline client.ts'),
-    toolCall('ts-outline', 'code_outline', { path: 'client.ts' }),
+    outline,
     { content: 'TypeScript outline inspected' },
     ask('js', 'syntax-search', 'Find the declaration of jsServer in server.js'),
-    toolCall('js-syntax-search', 'code_syntax_search', { path: 'server.js', query: 'jsServer' }),
+    syntax,
     { content: 'server.js 1:1-1:44 function_declaration jsServer' },
-    { content: 'Both language results integrated' },
+    finish,
   ];
   const requests: { messages: unknown[]; tools: { function: { name: string } }[] }[] = [];
   const server = http.createServer(async (req, res) => {
@@ -97,7 +107,8 @@ for (const mode of ['built-in', 'Lisp']) test(`normal chat dispatches ${mode} la
   let output = '';
   child.stdout.on('data', chunk => { output += chunk; });
   child.stderr.on('data', chunk => { output += chunk; });
-  child.stdin.end('client.ts の構造と server.js の jsServer 宣言の範囲を調べて。\n/exit\n');
+  child.stdin.end((mode === 'built-in' ? 'client.ts を確認し、server.js の jsServer が ready を返すように修正して。'
+    : 'client.ts の構造と server.js の jsServer 宣言の範囲を調べて。') + '\n/exit\n');
   const [exitCode] = await once(child, 'close');
   assert.equal(exitCode, 0, output);
   assert.match(output, /Both language results integrated/);
@@ -107,8 +118,18 @@ for (const mode of ['built-in', 'Lisp']) test(`normal chat dispatches ${mode} la
     assert.match(firstRequest, /役小角/);
     assert.match(firstRequest, /micro-js-syntax-search/);
   } else {
-    assert.match(firstRequest, /親自身が並行して進める仕事/);
-    assert.match(firstRequest, /start_subagent/);
+    assert.match(firstRequest, /親が再現テスト/);
+    assert.match(JSON.stringify(requests[2].messages), /typedClient/);
+    assert.match(JSON.stringify(requests[2].messages), /1:1-1:44 function_declaration jsServer/);
+    const logs = fs.readdirSync(path.join(home, 'sessions'));
+    assert.equal(logs.length, 1, 'the parent owns all language, test, and edit receipts');
+    const receipts = fs.readFileSync(path.join(home, 'sessions', logs[0]!), 'utf8').trim().split('\n')
+      .flatMap(line => JSON.parse(line).message?.results ?? []);
+    assert.ok(receipts.every(r => r.status === 'ok'));
+    assert.match(receipts.find(r => r.callId === 'red').output, /ERR_ASSERTION/);
+    assert.match(receipts.find(r => r.callId === 'green').output, /\[exit code: 0\]/);
+    assert.match(fs.readFileSync(path.join(root, 'server.js'), 'utf8'), /return "ready"/);
+    return;
   }
   assert.deepEqual(requests[2].tools.map(tool => tool.function.name), ['code_outline']);
   assert.deepEqual(requests[5].tools.map(tool => tool.function.name), ['code_syntax_search']);
