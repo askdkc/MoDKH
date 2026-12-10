@@ -41,6 +41,8 @@ modkh stateright status
 modkh
 ```
 
+通常のチャットで `/enno-oduno <実装したい機能>` と入力すると、親モデルが要件から `Model.json` と `Proof.lean` を作り、前鬼・後鬼に渡します。両方に合格すると親が実装とテストを続けます。[起動例と期待命題の指定](docs/features.md#機能要件から前鬼後鬼の検証を始める)
+
 ## ガイド
 
 - [モデルの接続とログイン](docs/models.md) · [画像・PDFを使った依頼](docs/input.md)

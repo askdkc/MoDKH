@@ -1,7 +1,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
-import { ToolError, type Tool } from '../agent/types.ts';
+import { ToolError, type Tool, type ToolContext } from '../agent/types.ts';
 import { resolveInRoot, assertRealInRoot } from './guard.ts';
 import { renderDiff } from './diff.ts';
 import { safeAnalysis } from './files.ts';
@@ -124,25 +124,32 @@ export const editFileTool: Tool = {
       throw new ToolError('MATCH_AMBIGUOUS', 'old_string が複数箇所で一致する(一意にする)');
     }
     const updated = old.slice(0, at) + after + old.slice(at + before.length);
-    const diff = renderDiff(rel, old, updated);
-    const ok = await ctx.approval.approve({
-      kind: 'edit',
-      title: `編集 ${rel}`,
-      detail: diff,
-      outsideWorkspace: false,
-    });
-    if (!ok) throw new ToolError('DENIED', `承認されなかったため書き込まない: ${rel}`);
-    if (ctx.signal?.aborted) throw new ToolError('NOT_EXECUTED', '中断済みのため書き込まない');
-    try {
-      if (assertRealInRoot(ctx.root, abs) !== approvedTarget || fs.readFileSync(abs, 'utf8') !== old) {
-        throw new Error('承認待ちの間に対象が変更された');
-      }
-    } catch (e) {
-      throw new ToolError('NOT_EXECUTED', `承認後の対象を確認できないため書き込まない: ${(e as Error).message}`);
-    }
-    fs.writeFileSync(abs, updated, { encoding: 'utf8' });
-    const notice = ctx.analyze ? await safeAnalysis(() => ctx.analyze!(abs, 'write')) : '';
-    return { status: 'ok', fileDigest: createHash('sha256').update(updated).digest('hex'),
-      output: `${rel} を編集した${notice ? `\n\n${notice}` : ''}` };
+    return replaceFileContents(rel, old, updated, ctx, approvedTarget);
   },
 };
+
+/** Apply a complete replacement with the same approval and stale-content checks as edit_file. */
+export async function replaceFileContents(rel: string, old: string, updated: string, ctx: ToolContext,
+  approvedTarget = assertRealInRoot(ctx.root, resolveInRoot(ctx.root, rel))) {
+  const abs = resolveInRoot(ctx.root, rel);
+  const diff = renderDiff(rel, old, updated);
+  const ok = await ctx.approval.approve({
+    kind: 'edit',
+    title: `編集 ${rel}`,
+    detail: diff,
+    outsideWorkspace: false,
+  });
+  if (!ok) throw new ToolError('DENIED', `承認されなかったため書き込まない: ${rel}`);
+  if (ctx.signal?.aborted) throw new ToolError('NOT_EXECUTED', '中断済みのため書き込まない');
+  try {
+    if (assertRealInRoot(ctx.root, abs) !== approvedTarget || fs.readFileSync(abs, 'utf8') !== old) {
+      throw new Error('承認待ちの間に対象が変更された');
+    }
+  } catch (e) {
+    throw new ToolError('NOT_EXECUTED', `承認後の対象を確認できないため書き込まない: ${(e as Error).message}`);
+  }
+  fs.writeFileSync(abs, updated, { encoding: 'utf8' });
+  const notice = ctx.analyze ? await safeAnalysis(() => ctx.analyze!(abs, 'write')) : '';
+  return { status: 'ok' as const, fileDigest: createHash('sha256').update(updated).digest('hex'),
+    output: `${rel} を編集した${notice ? `\n\n${notice}` : ''}` };
+}

@@ -213,5 +213,23 @@ export function headCheckCompletion(turn: HeadCheckTurn) {
     };
   }
 
-  return { formalVerdict, hooks: { beforeComplete, terminalToolBlock: terminalFailure, recoverOutputLimit } };
+  function formalDiagnostics(): string {
+    return activeRoles.map(role => {
+      const status = roleVerdict(role);
+      if (status) return role.title + ' ' + status;
+      const result = latest(role.id)?.result;
+      const receipt = result?.formalEvidence?.findLast((item): item is { name: string; output: string } =>
+        !!item && typeof item === 'object' && 'name' in item && item.name === role.tool && 'output' in item && typeof item.output === 'string');
+      let reason = receipt?.output ?? result?.diagnostic ?? '実行記録なし';
+      if (receipt) {
+        try {
+          const details = JSON.parse(receipt.output);
+          reason = details.receipt?.stderr?.trim() || details.receipt?.stdout?.trim() || details.code || details.status || '未確認';
+          if (details.code === 'PROOF_UNVERIFIED' && details.status === 'accepted') reason = '期待命題と定理名を --lean-contract と --lean-theorem で指定してください。';
+        } catch { /* Tool errors also carry plain-text diagnostics. */ }
+      }
+      return role.title + ' ' + String(reason).split('\n', 1)[0].replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 240);
+    }).join('、');
+  }
+  return { formalVerdict, formalDiagnostics, hooks: { beforeComplete, terminalToolBlock: terminalFailure, recoverOutputLimit } };
 }

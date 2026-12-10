@@ -1,3 +1,4 @@
+import { ennoInputs, ennoUsage, isEnnoCommand, prepareEnnoInputs } from './enno-oduno.ts';
 import { fileToolRecording } from '../agent/tool-recording.ts';
 import { runCyber } from './cyber.ts';
 import { completionArtPicker } from './completion-art.ts';
@@ -454,7 +455,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
     releaseReportWriter = undefined;
     if (release) await release();
   };
-  const runTurn = async (submission: string | { workFrom: number } | null, activeModel: Model | null, direct?: DelegationRequest, images: ImageAttachment[] = [], documentText?: string, pdfs: PdfAttachment[] = []): Promise<void> => {
+  const runTurn = async (submission: string | { workFrom: number } | null, activeModel: Model | null, direct?: DelegationRequest, images: ImageAttachment[] = [], documentText?: string, pdfs: PdfAttachment[] = [], enno = false): Promise<void> => {
     const turnStart = typeof submission === 'string' ? session.messages.length
       : submission?.workFrom ?? session.compaction!.continueFrom!;
     const original = session.messages[turnStart];
@@ -639,7 +640,8 @@ export async function runChat(opts: ChatOptions): Promise<void> {
         },
       };
       const turnSkills = !direct && !lisp?.headInstruction ? prepareSkillContext(input, cwd, pstackEnabled ? { include: ['pstack'] } : {}) : undefined;
-      const formalPlan = !direct && (pstackEnabled || turnSkills?.selected.includes('pstack')) ? pstackFormalChecks(cwd, args['lean-contract'], boundInputs) : undefined;
+      const formalPlan = !direct && (enno || pstackEnabled || turnSkills?.selected.includes('pstack'))
+        ? pstackFormalChecks(cwd, args['lean-contract'], enno ? ennoInputs : boundInputs) : undefined;
       const countTool = () => ui.setTurnToolCount?.(++turnToolCount);
       const registry = new ToolRegistry([
         ...parentTools, ...subagentTools(subagents, lisp ? 'explicit' : 'ordinary'), ...(formalPlan ? [formalPlan.tool] : []),
@@ -699,7 +701,19 @@ export async function runChat(opts: ChatOptions): Promise<void> {
         config: lisp, pstack: formalPlan, input, session, registry, root: cwd, signal: ac.signal,
         approval, onToolCall: hooks.onToolCall, onToolResult: hooks.onToolResult,
       }) : undefined;
-      let outcome = continueInChat ? await runAgentLoop(session.messages, {
+      let prepared: Awaited<ReturnType<typeof runAgentLoop>> | undefined;
+      if (enno && headChecks && formalPlan) {
+        prepared = await prepareEnnoInputs(session.messages, parentTools, {
+          model: activeModel!, root: cwd, approval, signal: ac.signal, hooks, checkpoint, taskStart: turnStart, maxTurns,
+          promptCacheKey: session.id, reasoning: reasoningLevel ?? undefined, compaction: session.compaction, takeFollowups,
+          toolRecording: fileToolRecording(session.id, message => process.stderr.write(message)),
+        }, { contract: args['lean-contract'], theorem: args['lean-theorem'], countTool, formalPlan, headChecks, withParentPermissions: tools => subagents.parentTools(tools) });
+        if (prepared.outcome === 'complete') {
+          session.append({ role: 'user', origin: 'host', content: '前鬼・後鬼の形式検証は合格しました。元の機能要件の実装とテストを親セッションで続けてください。' });
+          prepared = undefined;
+        }
+      }
+      let outcome = prepared ?? (continueInChat ? await runAgentLoop(session.messages, {
         model: activeModel!,
         toolRecording: fileToolRecording(session.id, message => process.stderr.write(message)),
         promptCacheKey: session.id,
@@ -800,8 +814,8 @@ export async function runChat(opts: ChatOptions): Promise<void> {
         skills: 'preassembled', // The CLI already assembled the session guidance and per-turn memory.
         jobs,
         ...(reasoningLevel ? { reasoning: reasoningLevel } : {}),
-      }) : directOutcome;
-      if (!formalPlan?.required && !delivering && canAutoCompact && reportRequested() && !ac.signal.aborted && outcome.outcome === 'error' && isContextLimitError(outcome.errorMessage)) {
+      }) : directOutcome);
+      if (!enno && !formalPlan?.required && !delivering && canAutoCompact && reportRequested() && !ac.signal.aborted && outcome.outcome === 'error' && isContextLimitError(outcome.errorMessage)) {
         if (canDeliver && !direct && !subagents.hasPending && session.messages.some(m => m.role === 'tool')) outcome = await deliver();
         else if (saveLocalCompaction()) {
           if (!canDeliver || direct || subagents.hasPending) outcome = { outcome: 'interrupted', errorMessage: WORKFLOW_COMPACT_PAUSE };
@@ -1009,7 +1023,12 @@ export async function runChat(opts: ChatOptions): Promise<void> {
       const recover = configuredAutoBytes !== 0 && (legacyPause || overflow || (pending && (session.status === 'active' || session.status === 'error')));
       if (args['saved-results'] || (recover && !await ui.hasQueuedInput?.())) {
         const start = recoveryWorkStart(overflow);
-        if (canDeliver && session.lastError !== WORKFLOW_COMPACT_PAUSE && start >= 0 && session.messages.some(m => m.role === 'tool')) {
+        const original = session.messages[start];
+        if (original?.role === 'user' && isEnnoCommand(original.content)) {
+          const message = '形式検証の記録を読み込みました。再実行するには /enno-oduno に機能要件を指定してください。';
+          if (args['saved-results']) throw new Error(message);
+          ui.write(message + '\n');
+        } else if (canDeliver && session.lastError !== WORKFLOW_COMPACT_PAUSE && start >= 0 && session.messages.some(m => m.role === 'tool')) {
           releaseReportWriter = await session.claimReportWriter();
           try {
             const published = session.publishedReport;
@@ -1156,6 +1175,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
         continue;
       }
       if (line === '/help') {
+        ui.write(ennoUsage + '  モデルと証明を生成して前鬼・後鬼で検証\n');
         ui.write('/annimation on|off: 待機アニメーションの切り替え（起動中のみ）\n');
         ui.write('ローカルファイルを添付: @パス（↑↓ で候補を選択し、Tab で補完）\n');
         ui.write(`PDFの本文とページ画像を送信: ${pdfUsage}\n`);
@@ -1258,6 +1278,12 @@ export async function runChat(opts: ChatOptions): Promise<void> {
         await handleConnect(rest);
         continue;
       }
+      if (isEnnoCommand(input)) {
+        if (!input.trim().slice('/enno-oduno'.length).trim()) { ui.write(ennoUsage + '\n'); continue; }
+        if (lisp || model?.id.startsWith('hermes/')) {
+          ui.write('/enno-oduno は親がファイルを生成できる通常チャットのローカルツール対応モデルで使えます。\n'); continue;
+        }
+      }
       if (model === null) {
         // 画像を添付したままの場合は添付を保ったまま案内だけ(選択フローは入力待ちを奪うため)。
         if ((ui.imageCount ?? 0) > 0) {
@@ -1320,7 +1346,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
         }
         // Attachments belong to the chat model, not an automatically chosen child.
         const direct = !files && lisp && !lisp.headInstruction && args.routing === 'auto' ? routeIntent(input, subagents.list()) : undefined;
-        await runTurn(input, model, direct, [...(files?.images ?? []), ...(ui.takeImages?.() ?? [])], files?.text, files?.pdfs);
+        await runTurn(input, model, direct, [...(files?.images ?? []), ...(ui.takeImages?.() ?? [])], files?.text, files?.pdfs, isEnnoCommand(input));
       }
       refreshServers();
       if (aborted) {

@@ -73,6 +73,7 @@ export const COMMANDS: readonly Choice[] = [
   { value: '/annimation', label: '/annimation', detail: '待機アニメーション (on/off)' },
   { value: '/agents', label: '/agents', detail: '子の一覧・委譲・同時実行数' },
   { value: '/cyber', label: '/cyber', detail: '/cyber <URL> でサービス特定・既知の脆弱性・Web 設定と SQL を点検' },
+  { value: '/enno-oduno', label: '/enno-oduno', detail: '機能要件からモデルと証明を生成し、前鬼・後鬼で検証' },
   { value: '/pstack', label: '/pstack', detail: 'pstack手順の常時注入 (on/off/--save)' },
   { value: '/usage', label: '/usage', detail: 'トークン使用量の内訳' },
   { value: '/compact', label: '/compact', detail: '会話履歴をローカルで圧縮' },
@@ -85,8 +86,8 @@ export const COMMANDS: readonly Choice[] = [
 ];
 
 function isChatCommand(text: string): boolean {
-  if (text.includes('\n')) return false;
   const command = text.trim().split(/\s+/, 1)[0];
+  if (text.includes('\n')) return command === '/enno-oduno';
   return command === '/quit' || command === '/head' || COMMANDS.some(choice => choice.value === command);
 }
 

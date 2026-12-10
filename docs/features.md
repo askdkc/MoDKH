@@ -16,6 +16,28 @@ pstack が状態遷移や並行処理の不変条件、定理の形式検証を�
 
 前鬼には Stateright、後鬼には起動時の `--lean` 指定が必要です。証明の合格判定には、独立した期待命題を `--lean-contract`、照合する定理名を `--lean-theorem` で指定します。前鬼の探索が完了し、後鬼が指定命題を証明できた場合に「形式検証は合格」と表示します。Lean のコンパイルだけで終わった場合は未検証です。
 
+## 機能要件から前鬼・後鬼の検証を始める
+
+通常のチャットで `/enno-oduno` に機能要件を続けて入力します。Lisp プリセットや `/pstack on` の設定は不要です。例えば、オン・オフを切り替える機能で「2回切り替えると元に戻る」ことを確かめるには、作業ルートの `Expected.lean` に期待命題を用意します。
+
+```lean
+def modkhExpected : Prop := ∀ b : Bool, !(!b) = b
+```
+
+前鬼を `modkh stateright install` で導入し、Lean の実行ファイルと、証明で照合する定理名を指定して起動します。
+
+```sh
+modkh --lean /path/to/lean --lean-contract Expected.lean --lean-theorem toggle_twice
+```
+
+モデルに接続したら、チャットに入力します。
+
+```text
+/enno-oduno オン・オフを切り替える toggle 関数を追加して。2回切り替えると元の値に戻ること。
+```
+
+親モデルは最初に作業ルートの `Model.json` と `Proof.lean` を作成します。前鬼はモデルの状態遷移と不変条件を探索し、後鬼は証明を独立した期待命題と照合します。両方に合格すると、親が機能を実装してテストします。反例や命題の不一致が見つかった場合、承認を拒否した場合、検証器や期待命題の設定が足りない場合は、実装に進む前に停止します。
+
 ## 通信記録
 
 `agenticreplay version` が成功する環境では、[AgenticReplay](https://github.com/askdkc/AgenticReplay) がモデル API の通信をワークスペースの `.agenticreplay/runs/` に記録します。Ollama や LM Studio などの HTTP モデル API も対象です。HTTPS は AgenticReplay の既定ホストと、起動時に `--base-url` で指定したホストを記録します。記録を止めて起動するには `MODKH_AGENTICREPLAY=0 modkh` を使います。
