@@ -188,3 +188,110 @@ for (const provider of ['chatgpt', 'compatible']) {
     });
   }
 }
+
+async function collectEvents(source: AsyncIterable<ModelEvent>): Promise<ModelEvent[]> {
+  const events: ModelEvent[] = [];
+  for await (const event of source) events.push(event);
+  return events;
+}
+
+test('Responses terminal frames settle without waiting for EOF and honor idle timeout', async () => {
+  for (const type of ['response.completed', 'response.failed', 'response.created']) {
+    const model = new ResponsesApiModel({
+      model: 'test',
+      accessToken: 'fixture',
+      timeoutMs: 60,
+      fetchImpl: async (_, init) =>
+        new Response(
+          new ReadableStream({
+            start(c) {
+              c.enqueue(new TextEncoder().encode('data: ' + JSON.stringify({ type }) + '\n\n'));
+              init?.signal?.addEventListener('abort', () => c.error(new Error('abort')));
+            },
+          })
+        ),
+    });
+    const events = await collectEvents(model.stream({ messages: [], tools: [] }, AbortSignal.timeout(500)));
+    const last = events.at(-1);
+    assert.ok(last?.type === 'finish');
+    assert.equal(last.stopReason, type === 'response.completed' ? 'stop' : 'error');
+    if (type === 'response.created') assert.match(last.errorMessage ?? '', /制限時間/);
+  }
+});
+
+test('Responses preserves refusal and rejects missing tool events', async () => {
+  for (const item of [
+    { type: 'function_call', call_id: 'lost', name: 'edit_file', arguments: '{}' },
+    { type: 'message', content: [{ type: 'refusal', refusal: 'cannot comply' }] },
+  ]) {
+    const model = new ResponsesApiModel({
+      model: 'test',
+      accessToken: 'fixture',
+      fetchImpl: async () =>
+        new Response('data: ' + JSON.stringify({ type: 'response.completed', response: { output: [item] } }) + '\n\n'),
+    });
+    const last = (await collectEvents(model.stream({ messages: [], tools: [] }, new AbortController().signal))).at(-1);
+    assert.ok(last?.type === 'finish' && last.stopReason === 'error');
+    if (item.type === 'message') assert.match(last.errorMessage ?? '', /cannot comply/);
+  }
+});
+
+for (const provider of ['chatgpt', 'compatible', 'hermes'])
+  test(provider + ' retries a temporary 503 only for local tool execution', async t => {
+    const { streamWithReconnect } = await import('../src/model/reconnect.ts');
+    let calls = 0;
+    const fetchImpl = async () => {
+      if (++calls === 1) return Response.json({ error: { message: 'unavailable' } }, { status: 503 });
+      const data =
+        provider === 'chatgpt'
+          ? [{ type: 'response.output_text.delta', delta: 'ok' }, { type: 'response.completed' }]
+          : [{ id: 'test', model: 'fixture', created: 1, choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] }];
+      return new Response(data.map(d => 'data: ' + JSON.stringify(d) + '\n\n').join(''), {
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    };
+    t.mock.method(globalThis, 'fetch', fetchImpl);
+    const model =
+      provider === 'chatgpt'
+        ? new ResponsesApiModel({ model: 'test', accessToken: 'fixture', fetchImpl })
+        : resolveModel({ provider, model: 'test', apiKey: 'test', baseUrl: 'http://localhost/v1' });
+    const events = await collectEvents(
+      streamWithReconnect(
+        model,
+        { messages: [{ role: 'user', content: 'go' }], tools: [] },
+        new AbortController().signal,
+        () => {},
+        () => {}
+      )
+    );
+    assert.equal(calls, provider === 'hermes' ? 1 : 2);
+    assert.ok(events.some(e => e.type === 'finish' && e.stopReason === (provider === 'hermes' ? 'error' : 'stop')));
+  });
+
+test('Responses keeps the idle window alive and ignores cleanup errors after completion', async () => {
+  let cancelled = 0;
+  let sent = 0;
+  const model = new ResponsesApiModel({
+    model: 'test',
+    accessToken: 'fixture',
+    timeoutMs: 300,
+    fetchImpl: async () =>
+      new Response(
+        new ReadableStream({
+          async pull(c) {
+            await new Promise(resolve => setTimeout(resolve, 75));
+            const frame = ++sent === 6 ? { type: 'response.completed' } : { type: 'response.output_text.delta', delta: 'x' };
+            c.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(frame) + '\n\n'));
+          },
+          cancel() {
+            cancelled++;
+            throw new Error('transport cleanup');
+          },
+        })
+      ),
+  });
+  const events = await collectEvents(model.stream({ messages: [], tools: [] }, AbortSignal.timeout(3000)));
+  assert.deepEqual(events.at(-1), { type: 'finish', stopReason: 'stop' });
+  assert.equal(events.filter(e => e.type === 'text-delta').length, 5);
+  assert.equal(cancelled, 1);
+});

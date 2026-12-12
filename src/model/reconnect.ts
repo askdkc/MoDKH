@@ -21,20 +21,26 @@ export function isConnectionLoss(error: unknown): boolean {
 }
 
 export async function* streamWithReconnect(model: Model, request: ModelRequest, signal: AbortSignal,
-  onRetry: (delayMs: number) => void, onAttempt: () => void): AsyncGenerator<ModelEvent> {
+  onRetry: (delayMs: number, attempt: number, status?: number) => void, onAttempt: () => void): AsyncGenerator<ModelEvent> {
   const delays = [1000, 2000, 4000, 8000, 16000];
   for (let attempt = 0; !signal.aborted; attempt++) {
     onAttempt();
     let retry = false;
+    let started = false;
+    let status: number | undefined;
     for await (const event of streamWithReasoningGuard(model, request, signal)) {
-      if (event.type === 'finish' && event.stopReason === 'error' && event.connectionLost && attempt < delays.length) {
-        retry = true;
-        break;
+      if (event.type === 'finish' && event.stopReason === 'error' && !model.id.startsWith('hermes/')) {
+        status = event.retryStatus;
+        retry = status !== undefined
+          ? !started && attempt < 2 && [502, 503, 504].includes(status)
+          : !!event.connectionLost && attempt < delays.length;
+        if (retry) break;
       }
+      started = true;
       yield event;
     }
     if (!retry || signal.aborted) break;
-    onRetry(delays[attempt]);
+    onRetry(delays[attempt], attempt + 1, status);
     try { await wait(delays[attempt], undefined, { signal }); }
     catch (error) { if (!signal.aborted) throw error; }
   }

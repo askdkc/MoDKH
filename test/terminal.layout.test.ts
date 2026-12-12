@@ -273,7 +273,7 @@ for (const draft of ['', '続けて確認']) {
       const rows = screenFrom(t.raw(), 30);
       const divider = rows.findIndex(line => /^\s*─+\s*$/.test(line));
       const activityRows = rows.flatMap((line, index) => line.includes(activity) ? [index] : []);
-      assert.equal(activityRows.length, 0);
+      assert.deepEqual(activityRows, [divider + 4], 'one status row below the three input rows');
       assert.ok(divider >= 0);
       assert.ok(rows[divider + 1].trimStart().startsWith(`│ ${draft}`.trimEnd()), 'the editor remains below the divider');
     } finally { t.ui.close(); }
@@ -540,3 +540,32 @@ test('承認は上下キーで選び Enter で確定し、前の入力は流用�
     assert.equal(await denied, 'n');
   } finally { t.ui.close(); }
 });
+
+for (const width of [40, 72, 120])
+  for (const color of [true, false])
+    test('parent progress during followups, width ' + width + ', color ' + color, tctx => {
+      const previous = process.env.NO_COLOR;
+      if (color) delete process.env.NO_COLOR;
+      else process.env.NO_COLOR = '1';
+      tctx.after(() => {
+        if (previous === undefined) delete process.env.NO_COLOR;
+        else process.env.NO_COLOR = previous;
+      });
+      const t = terminal(width, 30);
+      try {
+        t.ui.write('▶ You: 作業\n', 'user');
+        t.ui.setAnimation(false);
+        const stop = t.ui.beginFollowups(() => null);
+        t.key('', '追加指示');
+        for (const label of ['モデル待ち', '実行中 npm test']) {
+          t.ui.setActivity(label);
+          assert.match(t.text(), new RegExp(label + ' · 0秒'));
+          assert.match(t.text(), /追加指示/);
+        }
+        t.ui.setActivity('編集中 · ' + '日本語の長いファイル名'.repeat(10));
+        assert.match(t.text(), /編集中.* · 0秒/);
+        stop([]);
+      } finally {
+        t.ui.close();
+      }
+    });

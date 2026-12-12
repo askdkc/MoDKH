@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { ApprovalGate, Tool, ToolCall } from '../agent/types.ts';
+import { ToolError, type ApprovalGate, type Tool, type ToolCall } from '../agent/types.ts';
 import type { LispConfiguration } from '../lisp/config.ts';
 import { snapshot } from '../tools/formal-input.ts';
 import type { Session } from '../session/store.ts';
@@ -55,10 +55,10 @@ export function pstackFormalChecks(root: string, contractPath?: string, configur
     async execute(args, ctx) {
       required = true;
       if (inputs && (args.model !== inputs.model || args.lean !== inputs.lean)) {
-        throw new Error('この依頼の形式検証対象はすでに指定されています。');
+        throw new ToolError('INVALID_ARGS', 'この依頼の形式検証対象はすでに指定されています。');
       }
       if (configured && (args.model !== configured.model || args.lean !== configured.lean)) {
-        throw new Error('Use the host-configured formal inputs: ' + JSON.stringify(configured));
+        throw new ToolError('INVALID_ARGS', '指定済みの検証ファイルを使用してください。' + JSON.stringify(configured));
       }
       const model = snapshot(ctx.root, args.model, '.json').relativePath;
       const lean = snapshot(ctx.root, args.lean, '.lean').relativePath;

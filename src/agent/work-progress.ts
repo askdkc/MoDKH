@@ -1,3 +1,4 @@
+import { queryOutcome } from './command-outcome.ts';
 import { browseRef } from '../tools/browse-protocol.ts';
 import type { AgentMessage, ToolCall, ToolResult } from './types.ts';
 import { isUserRequest } from './types.ts';
@@ -68,6 +69,8 @@ export function collectWorkProgress(messages: AgentMessage[], start: number, pre
   const seen = new Set(messages.slice(0, start).flatMap(m => m.role === 'assistant' ? m.toolCalls?.map(c => c.id) ?? [] : []));
   const groups = new Map<string, Map<string, Observation>>();
   const retained = new Map<string, Observation>();
+  const jobStarts = new Map<string, { index: number; command: unknown }>();
+  const settledJobs = new Set<string>();
   const tabRevision = new Map<string, number>();
   let index = 0;
   for (let messageIndex = start; messageIndex <= messages.length; messageIndex++) {
@@ -105,12 +108,26 @@ export function collectWorkProgress(messages: AgentMessage[], start: number, pre
         tabRevision.set(tab, progress.lastWrite);
       }
       const exit = /^(?:\[status: [\w-]+\] )?\[exit code: (\d+)\](?:\s|$)/.exec(result.output)?.[1];
-      const usable = result.status === 'ok' && (browser ? tab !== undefined && tabRevision.get(tab) === progress.lastWrite : exit === '0');
+      // Reading a settled job again is not another execution. A promoted
+      // foreground command has the same job header as an explicit background job.
+      if (action === 'run_command' && result.status === 'ok') {
+        const id = /^\[job_id: (bash-[0-9a-f]{16})\] \[status: running\]/.exec(result.output)?.[1];
+        if (id && !jobStarts.has(id)) jobStarts.set(id, { index, command: call.args.command });
+      }
+      const jobId = action === 'job_output' ? String(call.args.job_id) : undefined;
+      const job = jobId ? jobStarts.get(jobId) : undefined;
+      const fresh = !jobId || (!!job && job.index > progress.lastWrite);
+      if (jobId && result.status === 'ok' && /^\[status: (?:completed|failed|killed)\]/.test(result.output)) {
+        if (settledJobs.has(jobId)) continue;
+        settledJobs.add(jobId);
+      }
+      const usable = fresh && result.status === 'ok' && (browser ? tab !== undefined && tabRevision.get(tab) === progress.lastWrite : exit === '0' && (!jobId || result.output.startsWith('[status: completed] ')));
       const detail = evidenceExcerpt(result.output, 460);
       const listing = action === 'run_command' && /^\s*(?:ls|pwd|find|head|tail)\b/.test(String(call.args.command));
       const entry = { id: call.id, action: actionLabel(call), index, messageIndex, usable,
         ...(action === 'screenshot' && result.image && { screenshot: { call, result } }),
-        failed: result.status === 'error' || (exit !== undefined && exit !== '0'),
+        failed: fresh && (result.status === 'error' || (!!jobId && /^\[status: (?:failed|killed)\]/.test(result.output))
+          || (exit !== undefined && exit !== '0' && !queryOutcome(job ? job.command : call.args.command, exit))),
         outcome: usable && Boolean(detail) && !listing && (!browser || action === 'snapshot'), detail: '[' + result.status + '] ' + detail };
       if (previous?.confirmed.some(c => c.receipt === entry.id)) retained.set(entry.id, entry);
       const group = groups.get(action) ?? new Map<string, Observation>();

@@ -29,6 +29,11 @@ test('releasing a drag copies the selected transcript without wrapping, sidebar 
     const answer = phrase + '\n\ncode()';
     ui.write('**日本語', 'answer');
     ui.write(phrase.slice(3) + '**\n\n' + '\x1b[31m`code()`\x1b[0m\n', 'answer');
+    // A slow terminal can coalesce answer deltas until the next stream frame.
+    // Start selecting only once the last line is actually on screen.
+    for (let i = 0; i < 50 && !screenFrom(screen, output.rows).some(row => row.startsWith('code()')); i++) {
+      await setTimeout(10);
+    }
     const rows = screenFrom(screen, output.rows);
     const first = rows.findIndex(row => row.startsWith('日本語')) + 1;
     const last = rows.findIndex(row => row.startsWith('code()')) + 1;

@@ -597,7 +597,9 @@ export function subagentTools(service: SubagentService, mode: 'ordinary' | 'expl
     { name: 'cancel_subagent', description: 'Stop one owned child and wait for its cleanup. Other children and parent work continue.',
       parameters: { type: 'object', properties: { runId: { type: 'string' } }, required: ['runId'] },
       execute: async (args, ctx) => {
-        const runId = text(args.runId, 'runId', 256);
+        let runId: string;
+        try { runId = text(args.runId, 'runId', 256); }
+        catch { throw new ToolError('INVALID_ARGS', 'list_subagent_runs で確認した runId を指定してください'); }
         await service.cancel(runId);
         const result = await service.output(runId, 0, ctx.signal ?? new AbortController().signal);
         return { status: result.status === 'unknown' ? 'unknown' : 'ok', output: JSON.stringify(result) };

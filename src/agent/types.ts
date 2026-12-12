@@ -119,6 +119,7 @@ export type ModelEvent =
       errorMessage?: string;
       reasoningLoop?: 'before-output' | 'after-output';
       connectionLost?: true;
+      retryStatus?: number;
       rejectedToolHistory?: true;
     };
 

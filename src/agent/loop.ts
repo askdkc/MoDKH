@@ -26,7 +26,8 @@ export interface LoopHooks {
   onSkillContext?(context: SkillContext): void;
   /** Input passed to the adapter, not proof of provider receipt or memory application. */
   onModelRequest?(request: ModelRequest): void;
-  onReconnect?(delayMs: number): void;
+  onReconnect?(delayMs: number, attempt: number, status?: number): void;
+  onRecovery?(message: string): void;
   onReasoningLoopRetry?(): void;
   onModelActivity?(stage: Extract<ModelEvent, { type: 'activity' }>['stage'], toolName?: string): void;
   /** Provider-reported reasoning text, for display only; it never enters the transcript messages. */
@@ -84,6 +85,8 @@ export interface AgentLoopOptions {
   terminalToolBlock?(): string | undefined;
   /** Do not display provisional model prose before the host accepts completion. */
   holdAnswerUntilComplete?: boolean;
+  /** Ordinary chat needs a user-visible answer. Host workflows may finish on receipts alone. */
+  requireVisibleAnswer?: boolean;
   beforeComplete?(): Promise<{ continueWith: string } | { errorMessage: string } | undefined>;
   /** A trusted workflow may settle or revise its work after a persisted tool batch. */
   afterToolBatch?(): Promise<{ continueWith: string } | TurnResult | undefined>;
@@ -124,6 +127,7 @@ export interface TurnResult { outcome: TurnOutcome; errorMessage?: string }
  */
 export const DEFAULT_MAX_TURNS = 500;
 
+const emptyAnswerNotice = 'The response contained no final answer. Give the user the answer if done. Otherwise continue only the outstanding work using recorded results, including failed checks. Do not repeat completed or denied operations.';
 const reasoningRetryNotice = 'Your previous response repeated the same reasoning. Continue the user’s task from the recorded tool results. Take one small outstanding action, or give the final answer if the work is complete. Do not repeat completed actions.';
 
 function isReasoningRetry(message?: AgentMessage): boolean {
@@ -254,7 +258,12 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
   }
   let blockedReadRounds = 0;
   let inspectionRounds = 0;
-  let requestedVisibleAnswer = false;
+  const localEffects = !opts.model.id.startsWith('hermes/');
+  const canRetryAnswer = () => localEffects && !messages.slice(messages.findLastIndex(isUserRequest) + 1)
+    .some(m => m.role === 'tool' && m.results.some(r => r.status === 'unknown' || r.output.startsWith('[DENIED]')));
+  let requestedVisibleAnswer = messages.slice(lastRequest + 1).some(m =>
+    m.role === 'user' && m.origin === 'host' && m.content === emptyAnswerNotice);
+  let recoveringAnswer = requestedVisibleAnswer && messages.at(-1)?.role === 'user';
   let truncatedResponse: AgentMessage | undefined;
   let recoveryScope: OutputLimitRecovery['scope'];
   const outgoing = (): AgentMessage[] => {
@@ -296,6 +305,8 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
       repairs = new RepairAttempts();
       repeatedReads = new RepeatedReads();
       blockedReadRounds = 0;
+      requestedVisibleAnswer = false;
+      recoveringAnswer = false;
     }
     return followups.length > 0;
   };
@@ -313,6 +324,7 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
     if (appendFollowups()) inspectionRounds = 0;
     let text = '';
     let receivedReasoning = false;
+    let toolInputStarted = false;
     let continuation: ProviderContinuation | undefined;
     let calls: ToolCall[] = [];
     let candidates: CandidateRecord[] = [];
@@ -347,14 +359,15 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
         system: withLanguage(reporting ? (system ?? '') + '\nReport the requested results now, using the saved files and observed checks. Include the limits of that evidence.' : scope?.system ?? system),
         ...(opts.reasoning ? { reasoning: opts.reasoning } : {}),
       };
-      for await (const ev of streamWithReconnect(opts.model, request, opts.signal, delayMs => {
+      for await (const ev of streamWithReconnect(opts.model, request, opts.signal, (delayMs, attempt, status) => {
         text = '';
         receivedReasoning = false;
+        toolInputStarted = false;
         continuation = undefined;
         for (const candidate of candidates) candidate.emit('not-executed', 'response_discarded');
         candidates.length = 0;
         calls.length = 0;
-        opts.hooks?.onReconnect?.(delayMs);
+        opts.hooks?.onReconnect?.(delayMs, attempt, status);
       }, () => { records?.nextAttempt(); opts.hooks?.onModelRequest?.(request); })) {
         if (opts.signal.aborted) {
           if (records && ev.type === 'tool-call') candidates.push(records.receive(ev.call.id, calls.length + 1));
@@ -363,6 +376,7 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
         if (ev.type === 'usage') {
           opts.hooks?.onUsage?.(ev);
         } else if (ev.type === 'activity') {
+          toolInputStarted ||= ev.stage === 'tool-input';
           opts.hooks?.onModelActivity?.(ev.stage, ev.toolName);
         } else if (ev.type === 'text-delta') {
           text += ev.text;
@@ -400,6 +414,8 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
     }
     if (rejectedToolHistory && !recoveredReceipts && !opts.signal.aborted && !text && !receivedReasoning && !calls.length
       && turn + 1 < maxTurns) {
+      opts.hooks?.onRecovery?.('Ollama が履歴を拒否しました。保存結果を再利用し、編集を保留します。復旧中に使える操作は '
+        + [...recoveryTools].join('、') + ' です。コマンドと外部取得には個別の承認が必要です。');
       recoveredReceipts = new Map();
       for (const { call, result } of previousCalls(messages.slice(taskStart)).values()) {
         if (!result || result.status === 'unknown') return interruptedTool(call, result ?? {
@@ -419,30 +435,37 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
       text = reportChecks(workProgress(), compaction.review);
     }
     // Across a restart the journal still identifies the first response after a recovery notice.
-    const retrying = calls.length > 0 && isReasoningRetry(messages.findLast(m =>
-      m.role === 'assistant' || isUserRequest(m) || isReasoningRetry(m)));
+    const retrying = calls.length > 0 && (recoveringAnswer || isReasoningRetry(messages.findLast(m =>
+      m.role === 'assistant' || isUserRequest(m) || isReasoningRetry(m))));
+    recoveringAnswer = false;
     const completedEffects = retrying ? [...previousCalls(messages.slice(messages.findLastIndex(isUserRequest) + 1)).values()]
       .filter(({ call, result }) => result?.status === 'ok' && !opts.registry.get(call.name)?.readOnly)
       .map(entry => entry.call) : [];
     const response: AgentMessage = { role: 'assistant', content: text, ...(calls.length ? { toolCalls: calls } : {}) };
     append(response);
+    const skipCalls = (pending: ToolCall[], output: string) => {
+      const results = pending.map((call): ToolResult => ({
+        callId: call.id, name: call.name, status: 'not-executed', output,
+      }));
+      append({ role: 'tool', results });
+      for (const result of results) opts.hooks?.onToolResult?.(result);
+    };
     const interrupted = opts.signal.aborted || stopReason === 'aborted';
     if (interrupted || stopReason === 'error' || stopReason === undefined || stopReason === 'length') {
       candidates.forEach((candidate, index) => {
         if (index < calls.length) candidate.expectReceipt(messages.length, index);
         candidate.emit('not-executed', 'response_interrupted');
       });
-      if (calls.length) append({ role: 'tool', results: calls.map(call => ({
-        callId: call.id, name: call.name, status: 'not-executed',
-        output: '応答が中断・失敗したため実行していない',
-      })) });
+      if (calls.length) skipCalls(calls, '応答が中断・失敗したため実行していない');
       if (!interrupted && stopReason === 'length') {
         const terminal = opts.terminalToolBlock?.();
         if (terminal) return { outcome: 'error', errorMessage: terminal };
-        if (!recoveredReceipts && !calls.length && !truncatedResponse && turn + 1 < maxTurns) {
+        if (canRetryAnswer() && !requestedVisibleAnswer && !toolInputStarted && !recoveredReceipts && !calls.length && !truncatedResponse && turn + 1 < maxTurns) {
           const recovery = await opts.recoverOutputLimit?.();
           if (opts.signal.aborted) return { outcome: 'interrupted' };
           if (recovery) {
+            opts.hooks?.onRecovery?.('出力上限に達しました。途中の応答を破棄し、残りの作業を一度だけ再要求します。');
+            recoveringAnswer = true;
             truncatedResponse = response;
             recoveryScope = recovery.scope;
             appendNotice(recovery.instruction);
@@ -456,13 +479,11 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
     }
     if (privateReplay && continuation) continuationState.set(response, { model: opts.model, value: continuation });
     if (reporting && calls.length && compaction?.review) {
-      const results = calls.map((call, index): ToolResult => {
-        candidates[index]?.expectReceipt(messages.length, index);
-        candidates[index]?.emit('not-executed', 'workflow_stopped');
-        return { callId: call.id, name: call.name, status: 'not-executed', output: '確認結果の報告中のため実行しませんでした。' };
+      candidates.forEach((candidate, index) => {
+        candidate.expectReceipt(messages.length, index);
+        candidate.emit('not-executed', 'workflow_stopped');
       });
-      append({ role: 'tool', results });
-      for (const result of results) opts.hooks?.onToolResult?.(result);
+      skipCalls(calls, '確認結果の報告中のため実行しませんでした。');
       text = reportChecks(workProgress(), compaction.review);
       append({ role: 'assistant', content: text });
       stopReason = 'stop';
@@ -502,10 +523,13 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
         }
         if (decision) return { outcome: 'error', errorMessage: decision.errorMessage };
       }
-      if (stopReason === 'stop' && !text.trim() && (receivedReasoning || requestedVisibleAnswer)) {
-        if (requestedVisibleAnswer || turn + 1 >= maxTurns) return { outcome: 'error', errorMessage: 'モデルから回答本文を取得できませんでした' };
+      if (stopReason === 'stop' && !text.trim() && (opts.requireVisibleAnswer || receivedReasoning || requestedVisibleAnswer)) {
+        if (!canRetryAnswer() || toolInputStarted) return { outcome: 'error', errorMessage: '回答が空です。操作の重複を避けるため再送しません。' };
+        if (requestedVisibleAnswer || truncatedResponse || turn + 1 >= maxTurns) return { outcome: 'error', errorMessage: 'モデルから回答本文を取得できませんでした' };
         requestedVisibleAnswer = true;
-        appendNotice('The response contained no final answer. Give the user the answer from the evidence already available, in the final response text.');
+        recoveringAnswer = true;
+        opts.hooks?.onRecovery?.('回答が空でした。作業の続きか回答を一度だけ再要求します。');
+        appendNotice(emptyAnswerNotice);
         continue;
       }
       if (stopReason === 'stop' && (opts.holdAnswerUntilComplete || reporting) && text) opts.hooks?.onText?.(text);
@@ -535,22 +559,18 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
           pending.expectReceipt(messages.length, offset);
           pending.emit('not-executed', 'workflow_stopped');
         });
-        append({ role: 'tool', results: calls.slice(index).map(pending => ({
-          callId: pending.id, name: pending.name, status: 'not-executed', output: block,
-        })) });
+        skipCalls(calls.slice(index), block);
         return { outcome: question ? 'interrupted' : 'error', errorMessage: block };
       }
       candidate?.expectReceipt(messages.length);
       if (scope && (index > 0 || call.name !== scope.tool || !scope.accepts(call))) {
         candidate?.emit('not-executed', 'scope_blocked');
-        append({ role: 'tool', results: [{ callId: call.id, name: call.name,
-          status: 'not-executed', output: '出力上限からの復帰では指定された委譲を一件だけ実行できます' }] });
+        skipCalls([call], '出力上限からの復帰では指定された委譲を一件だけ実行できます');
         continue;
       }
       if (recoveredReceipts && !recoveryTools.has(call.name)) {
         candidate?.emit('not-executed', 'recovery_blocked');
-        append({ role: 'tool', results: [{ callId: call.id, name: call.name, status: 'not-executed',
-          output: '復旧中に使用できないツールです。' }] });
+        skipCalls([call], '復旧中に使用できないツールです。');
         continue;
       }
       const guarded = call.name === 'run_command' && Object.hasOwn(call.args ?? {}, 'if_edit_succeeds');

@@ -159,6 +159,7 @@ export class AiSdkModel implements Model {
     let rejectedToolHistory = false;
     let rejectedImageInput = false;
     let responseStarted = false;
+    let retryStatus: number | undefined;
     const omitToolImages = this.toolImagesUnsupported;
     let sawToolCall = false;
     const privateReasoning: string[] = [];
@@ -234,6 +235,7 @@ export class AiSdkModel implements Model {
           }
         } else if (part.type === 'error') {
           connectionLost ||= isConnectionLoss(part.error);
+          if (APICallError.isInstance(part.error)) retryStatus = part.error.statusCode;
           rejectedImageInput = rejectsImageInput(part.error);
           rejectedToolHistory = APICallError.isInstance(part.error) && part.error.statusCode === 500
             && part.error.message === 'no user query found in messages';
@@ -245,6 +247,7 @@ export class AiSdkModel implements Model {
       aborted = signal.aborted;
       if (!aborted) {
         connectionLost ||= isConnectionLoss(e);
+        if (APICallError.isInstance(e)) retryStatus = e.statusCode;
         rejectedImageInput = rejectsImageInput(e);
         errorMessage = (e as Error).message;
       }
@@ -286,7 +289,8 @@ export class AiSdkModel implements Model {
     } else if (errorMessage !== undefined || finishReason === undefined ||
       (finishReason !== 'length' && (finishReason === 'tool-calls') !== sawToolCall)) {
       if (replaysPrivate) errorMessage = isContextLimitError(errorMessage) ? 'context_length_exceeded' : 'モデルの継続応答が未完了です (詳細非表示)';
-      yield { type: 'finish', stopReason: 'error', ...(connectionLost && !timedOut ? { connectionLost: true } : {}), errorMessage: errorMessage ?? 'モデル終了イベントがない、またはツール要求と終了理由が不整合' };
+      yield { type: 'finish', stopReason: 'error', ...(!responseStarted && !timedOut && retryStatus ? { retryStatus } : {}),
+        ...(connectionLost && !timedOut ? { connectionLost: true } : {}), errorMessage: errorMessage ?? 'モデル終了イベントがない、またはツール要求と終了理由が不整合' };
     } else {
       if (finishReason !== 'length' && privateReasoning.length) {
         yield { type: 'continuation', value: { kind: 'chat-reasoning', text: privateReasoning.join('') } };

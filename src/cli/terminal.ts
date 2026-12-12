@@ -458,10 +458,13 @@ export class TerminalUI implements ChatTerminal {
     this.render();
   }
 
-  private activityLabel(): string | null {
+  private activityLabel(width?: number): string | null {
     if (!this.activity) return null;
     const seconds = Math.floor((performance.now() - this.activityStarted) / 1000);
-    return `${this.activity} · ${seconds}秒`;
+    const elapsed = ' · ' + seconds + '秒';
+    const phase = width === undefined ? this.activity
+      : fitText(this.activity.replace(/… Ctrl\+Cで中止$/, ''), Math.max(1, width - textWidth(elapsed)));
+    return phase + elapsed;
   }
 
   private animationEnabled = process.env.MODKH_NO_ANIMATION !== '1';
@@ -1356,11 +1359,13 @@ export class TerminalUI implements ChatTerminal {
     const attachments = composer && this.images.length ? `画像${this.images.length}枚 (Ctrl+Xで削除)` : '';
     const status = this.inputNotice && !this.pending?.secret ? this.inputNotice : `MoDKH  ·  ${this.model ?? '未接続 — /connect'}`;
     if (attachments) lines.push({ text: `│ ${attachments}`, style: ACCENT });
-    const modelStatus = `│ ${status}`;
+    const activity = editingFollowup || this.pending?.choices === APPROVAL_CHOICES ? this.activityLabel(controlWidth - 2) : null;
+    const suffix = activity && !this.inputNotice && textWidth(activity + status) + 5 <= controlWidth ? ' · ' + status : '';
+    const modelStatus = '│ ' + (activity ? activity + suffix : status);
     // A notice is transient feedback, so it is emphasized beyond the standing status line.
     lines.push({ text: modelStatus, style: this.inputNotice && !this.pending?.secret ? `${ACCENT};1` : ACCENT });
     const busyHint = (this.activityPlacement === 'hint' && this.activityLabel()) || 'Ctrl+C 中止（入力は応答完了後）';
-    const hints = editingFollowup ? 'Enter 追加の依頼を送信  Ctrl+V 画像  Ctrl+C 中止'
+    const hints = editingFollowup && activity && this.inputNotice ? this.inputNotice : editingFollowup ? 'Enter 追加の依頼を送信  Ctrl+V 画像  Ctrl+C 中止'
       : !this.pending ? busyHint : this.pending.choices ? '↑↓ 選択  Enter 決定  Esc 戻る'
       : composer ? 'Enter 送信  Ctrl+J 改行  Ctrl+V 画像  Cmd+V テキスト' + (this.mouseInput ? '  ドラッグでコピー' : '') : 'Enter 決定  Ctrl+C 中止';
     const recallHint = (this.pending?.composer || editingFollowup) && !this.text && this.inputHistory.length ? '↑ 入力履歴  ' : '';

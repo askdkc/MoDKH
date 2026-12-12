@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { queryOutcome } from './command-outcome.ts';
 import { evidenceExcerpt } from './saved-results.ts';
 import type { ToolCall, ToolResult } from './types.ts';
 
@@ -23,8 +24,10 @@ function checkedOutcome(call: ToolCall, result: ToolResult): Check | undefined {
     const key = JSON.stringify([call.name, call.args.command, call.args.cwd ?? '.', call.args.shell]);
     // Keep changing diagnostics (including failure counts) distinct. Ignore runner timings.
     const stable = result.output.replace(/(duration_ms:\s*)[\d.]+|\b[\d.]+\s*(?:ms|milliseconds)\b/gu, '<time>');
-    const evidence = exit[1] === '0' ? '' : createHash('sha256').update(stable).digest('hex');
-    return { key, evidence, label: '同じコマンドで同じ失敗が続いています。' };
+    const evidence = exit[1] === '0' || queryOutcome(call.args.command, exit[1]) ? '' : createHash('sha256').update(stable).digest('hex');
+    const diagnostic = evidenceExcerpt(result.output.split('\n').find(line => /\b(?:FAIL|error|fatal|not ok)\b|失敗|エラー/iu.test(line)) ?? result.output, 240);
+    const command = evidenceExcerpt(String(call.args.command), 120);
+    return { key, evidence, label: '同じコマンドで同じ失敗が続いています。' + [command, diagnostic].filter(Boolean).map(s => '\n' + s).join('') };
   }
   if (result.status !== 'ok') return;
   const browser = call.name === 'browse';

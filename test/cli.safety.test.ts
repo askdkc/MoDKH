@@ -44,7 +44,11 @@ test('CLI error stays error after EOF and original user whitespace is retained',
     assert.deepEqual(session.messages[0], { role: 'user', content: '  original request  ' });
     assert.equal(result.output.split('(応答終了)').length - 1, 1);
     assert.doesNotMatch(result.output, /作業が終わったよ！|依頼全体の検証結果/);
-    assert.equal(requests, 2);
+    assert.equal(requests, 3, 'only the truncated reply is retried once');
+    assert.match(result.output, /出力上限に達しました/);
+    assert.match(result.output, /出力上限に達し、回答が途中で切れました/);
+    assert.equal(session.lastError, 'モデル応答は未完了: length');
+    assert.ok(result.output.includes('modkh --resume ' + session.id));
   } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); fs.rmSync(home, { recursive: true, force: true }); }
 });
 

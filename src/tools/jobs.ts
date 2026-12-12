@@ -1,3 +1,4 @@
+import { ToolError } from '../agent/types.ts';
 import { randomUUID } from 'node:crypto';
 import { ShellProcess, type ShellName } from './shell-process.ts';
 
@@ -167,7 +168,7 @@ export class JobRegistry {
 
   private require(id: string): JobRecord {
     const record = this.jobs.get(id);
-    if (!record) throw new Error(`不明なジョブ: ${id}`);
+    if (!record) throw new ToolError('NOT_FOUND', `不明なジョブ: ${id}。job_list でIDを確認してください。`);
     return record;
   }
 

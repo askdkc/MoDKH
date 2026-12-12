@@ -64,6 +64,7 @@ export function buildModelFromRef(ref: string, baseUrl?: string, fixedSkip?: num
       getAccessToken: planAccessToken,
       model: ref.slice('chatgpt/'.length),
       fetchImpl: fetchModel,
+      timeoutMs: opts?.timeoutMs,
     });
   }
   const spec: ModelSpec = { ...parseModelRef(ref), baseUrl, apiKey, ...(opts ? { timeoutMs: opts.timeoutMs } : {}) };

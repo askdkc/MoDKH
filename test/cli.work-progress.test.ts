@@ -371,3 +371,82 @@ test('resume clarifies a legacy Browse interruption after its outcome is recover
   const out = await chat(root, model, undefined, session.id);
   assert.match(out, /照合.*結果不明の操作はありません/);
 });
+
+for (const ending of ['empty', 'whitespace', 'length', 'twice', 'partial call']) {
+  test('ordinary chat handles an unfinished reply after a failing check: ' + ending, async t => {
+    const { root, store } = workspace(t, '');
+    let steps = 0;
+    const model: Model = {
+      id: modelId,
+      async *stream(req): AsyncIterable<ModelEvent> {
+        steps++;
+        if (steps === 1) {
+          yield { type: 'tool-call', call: { id: 'test', name: 'run_command', args: { command: 'echo FAIL; exit 1' } } };
+          yield { type: 'finish', stopReason: 'tool-calls' };
+          return;
+        }
+        if (steps === 2 && ending === 'partial call') {
+          yield { type: 'tool-call', call: create };
+          yield { type: 'finish', stopReason: 'length' };
+          return;
+        }
+        if (steps === 2 && ending === 'length') {
+          yield { type: 'text-delta', text: 'truncated reply' };
+          yield { type: 'finish', stopReason: 'length' };
+          return;
+        }
+        if (steps === 2 && ending === 'whitespace') yield { type: 'text-delta', text: '  ' };
+        if (steps === 3 && ending !== 'twice') {
+          assert.doesNotMatch(JSON.stringify(req.messages), /truncated reply/);
+          yield { type: 'tool-call', call: create };
+          yield { type: 'finish', stopReason: 'tool-calls' };
+          return;
+        }
+        if (steps >= 4) yield { type: 'text-delta', text: 'applied' };
+        yield { type: 'finish', stopReason: 'stop' };
+      },
+    };
+    const output = await chat(root, model, 'Fix the failure.');
+    const session = store.load(store.list()[0]!.id);
+    const results = session.messages.flatMap(m => (m.role === 'tool' ? m.results : []));
+    assert.equal(results.filter(r => r.name === 'run_command').length, 1);
+    if (ending === 'partial call' || ending === 'twice') {
+      assert.equal(steps, ending === 'twice' ? 3 : 2);
+      assert.notEqual(session.status, 'complete');
+      assert.ok(output.includes('modkh --resume ' + session.id));
+      assert.match(output, /失敗 · exit 1/);
+      assert.doesNotMatch(output, /応答終了/);
+      if (ending === 'partial call') assert.match(output, /未実行/);
+      assert.ok(!fs.existsSync(path.join(root, 'game.html')));
+    } else {
+      assert.equal(steps, 4);
+      assert.equal(fs.readFileSync(path.join(root, 'game.html'), 'utf8'), html);
+      assert.equal(session.status, 'complete');
+    }
+  });
+}
+
+test('reading an old completed job cannot certify a later revision', () => {
+  for (const mode of ['before', 'during', 'after', 'unknown']) {
+    const messages: AgentMessage[] = [{ role: 'user', content: 'verify' }];
+    const id = 'bash-0123456789abcdef';
+    const poll = (key: string) =>
+      exchange(messages, { id: key, name: 'job_output', args: { job_id: id } }, '[status: completed] [exit code: 0] 3秒\nPASS');
+    if (mode === 'after') exchange(messages, create, 'saved');
+    if (mode !== 'unknown')
+      exchange(messages, { id: 'cmd', name: 'run_command', args: { command: 'npm test' } }, '[job_id: ' + id + '] [status: running]');
+    if (mode === 'before') poll('prior');
+    if (mode !== 'after') exchange(messages, create, 'saved');
+    poll('new');
+    poll('reread');
+    const progress = collectWorkProgress(messages, 0);
+    assert.deepEqual(
+      currentChecks(progress).map(r => r.id),
+      mode === 'after' ? ['new'] : [],
+      mode
+    );
+    const review = { confirmed: [{ item: 'Tests passed', receipt: 'new' }], remaining: [] };
+    assert.equal(readyToReport(progress, review), mode === 'after', mode);
+    assert.equal(readyToReport(progress, review, messages.length - 2), false, 'reread is not a later execution');
+  }
+});

@@ -15,6 +15,7 @@ export interface ResponsesModelOptions {
   model: string;
   baseUrl?: string;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
 }
 
 interface ResponsesInputItem {
@@ -109,6 +110,7 @@ export class ResponsesApiModel implements Model {
   private readonly model: string;
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly timeoutMs: number;
 
   constructor(opts: ResponsesModelOptions) {
     this.accessToken = opts.accessToken;
@@ -116,6 +118,8 @@ export class ResponsesApiModel implements Model {
     this.model = opts.model;
     this.baseUrl = (opts.baseUrl ?? DEFAULT_RESPONSES_BASE_URL).replace(/\/$/, '');
     this.fetchImpl = opts.fetchImpl ?? fetch;
+    this.timeoutMs = opts.timeoutMs ?? 600000;
+    if (!Number.isSafeInteger(this.timeoutMs) || this.timeoutMs <= 0) throw new Error('timeoutMs must be a positive integer');
     this.id = `chatgpt/${opts.model}`;
   }
 
@@ -130,10 +134,18 @@ export class ResponsesApiModel implements Model {
     let output: unknown;
     const streamed: unknown[] = [];
     const calls: string[] = [];
-    let sawText = false;
+    let receivedText = '';
+    let refusal = '';
+    let length = false;
+    let pendingCalls = 0;
+    const deadline = new AbortController();
+    const requestSignal = AbortSignal.any([signal, deadline.signal]);
+    const timer = setTimeout(() => deadline.abort(), this.timeoutMs);
     try {
-      const accessToken = this.getAccessToken ? await this.getAccessToken(signal) : this.accessToken;
+      requestSignal.throwIfAborted();
+      const accessToken = this.getAccessToken ? await this.getAccessToken(requestSignal) : this.accessToken;
       if (!accessToken) throw new Error('ChatGPT の認証が必要です。/connect chatgpt で接続してください');
+      requestSignal.throwIfAborted();
       const res = await this.fetchImpl(`${this.baseUrl}/responses`, {
         redirect: 'error',
         method: 'POST',
@@ -143,21 +155,26 @@ export class ResponsesApiModel implements Model {
           authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify(responseBody(req, this.model)),
-        signal,
+        signal: requestSignal,
       });
+      timer.refresh();
       if (!res.ok || res.body === null) {
         const detail = res.body === null || replaysPrivate ? '' : await res.text();
-        if (replaysPrivate) await res.body?.cancel();
-        yield { type: 'finish', stopReason: 'error', errorMessage: `Responses API エラー: ${res.status} ${detail}` };
+        if (replaysPrivate) void res.body?.cancel().catch(() => {});
+        requestSignal.throwIfAborted();
+        yield { type: 'finish', stopReason: 'error', retryStatus: res.status, errorMessage: `Responses API エラー: ${res.status} ${detail}` };
         return;
       }
       const reader = res.body.getReader();
+      const cancel = () => { void reader.cancel().catch(() => {}); };
+      requestSignal.addEventListener('abort', cancel, { once: true });
       const decoder = new TextDecoder();
       let buffer = '';
       try {
-        for (;;) {
+        stream: while (!requestSignal.aborted) {
           const { done, value } = await reader.read();
           if (done) break;
+          timer.refresh();
           buffer += decoder.decode(value, { stream: true });
           let separator: RegExpExecArray | null;
           while ((separator = /\r?\n\r?\n/.exec(buffer)) !== null) {
@@ -171,12 +188,15 @@ export class ResponsesApiModel implements Model {
               const item = ev['item'] as { type?: string; name?: unknown } | null;
               if (item?.type === 'reasoning') yield { type: 'activity', stage: 'reasoning' };
               if (item?.type === 'function_call') {
+                pendingCalls++;
                 yield { type: 'activity', stage: 'tool-input', toolName: typeof item.name === 'string' ? item.name : undefined };
               }
+            } else if (ev['type'] === 'response.refusal.delta' || ev['type'] === 'response.refusal.done') {
+              refusal = String(ev['refusal'] ?? (refusal + String(ev['delta'] ?? ''))) || '拒否';
             } else if (ev['type'] === 'response.output_text.delta') {
               const text = ev['delta'];
               if (typeof text === 'string' && text.length > 0) {
-                sawText = true;
+                receivedText += text;
                 yield { type: 'text-delta', text };
               }
             } else if (ev['type'] === 'response.reasoning_summary_text.delta' || ev['type'] === 'response.reasoning_text.delta') {
@@ -187,11 +207,21 @@ export class ResponsesApiModel implements Model {
               }
             } else if (ev['type'] === 'response.output_item.done') {
               const item = ev['item'] as { type?: string; call_id?: string; name?: string; arguments?: string } | undefined;
-              if (req.continuation) streamed.push(item);
-              if (item?.type === 'function_call' && item.call_id && item.name) {
+              if (item?.type === 'message') {
+                const parts = (item as ResponsesInputItem).content;
+                const declined = Array.isArray(parts) && parts.find(part => part?.type === 'refusal');
+                if (declined) refusal = String(declined.refusal || '拒否');
+              }
+              streamed.push(item);
+              if (item?.type === 'function_call') {
+                pendingCalls = Math.max(0, pendingCalls - 1);
+                if (typeof item.call_id !== 'string' || !item.call_id || typeof item.name !== 'string' || !item.name
+                  || typeof item.arguments !== 'string' || calls.includes(item.call_id)) {
+                  throw new Error('Responses API のツール要求が不完全または重複しています');
+                }
                 calls.push(item.call_id);
                 sawFunctionCall = true;
-                const args: unknown = JSON.parse(item.arguments ?? '{}');
+                const args: unknown = JSON.parse(item.arguments);
                 if (args === null || typeof args !== 'object' || Array.isArray(args)) {
                   throw new Error('ツール引数はJSONオブジェクトである必要がある');
                 }
@@ -199,6 +229,7 @@ export class ResponsesApiModel implements Model {
               }
             } else if (ev['type'] === 'response.completed') {
               completed = true;
+              clearTimeout(timer);
               // Codex reports cached tokens in a nested detail object; missing values stay undefined.
               const reported = ev['response'] as { usage?: { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number } } } | undefined;
               output = (reported as { output?: unknown } | undefined)?.output;
@@ -213,18 +244,44 @@ export class ResponsesApiModel implements Model {
                   cacheRead: cached,
                 };
               }
+              const finalItems = Array.isArray(output) ? output : streamed;
+              const finalCalls = finalItems.filter(item => item?.type === 'function_call');
+              const observed = streamed.filter((item): item is ResponsesInputItem =>
+                (item as ResponsesInputItem | undefined)?.type === 'function_call');
+              if (pendingCalls || finalCalls.length !== observed.length || observed.some((item, i) =>
+                item.call_id !== finalCalls[i].call_id || item.name !== finalCalls[i].name || item.arguments !== finalCalls[i].arguments)) {
+                errorMessage = 'Responses API の完了情報と受信したツール要求が一致しません';
+              }
+              const content = finalItems.flatMap(item => item?.type === 'message' && Array.isArray(item.content) ? item.content : []);
+              const refused = content.find(part => part?.type === 'refusal');
+              if (refused) refusal = String(refused.refusal || '拒否');
+              const finalText = content.filter(part => part?.type === 'output_text').map(part => part.text).join('');
+              if (receivedText && finalText && receivedText !== finalText) {
+                errorMessage = 'Responses API の完了情報と受信した本文が一致しません';
+              } else if (!receivedText && finalText && !errorMessage && !refusal) {
+                receivedText = finalText;
+                yield { type: 'text-delta', text: finalText };
+              }
+              break stream;
             } else if (ev['type'] === 'response.failed') {
               const response = ev['response'] as { error?: unknown } | null;
               errorMessage = describeFailure(response?.error) ?? errorMessage ?? 'Responses API 応答は未完了: response.failed';
+              break stream;
             } else if (ev['type'] === 'response.incomplete') {
-              errorMessage = `Responses API 応答は未完了: ${ev['type']}`;
+              const response = ev['response'] as { incomplete_details?: { reason?: string }; output?: ResponsesInputItem[] } | undefined;
+              const reason = response?.incomplete_details?.reason;
+              length = reason === 'max_output_tokens' && !pendingCalls && !response?.output?.some(item => item.type === 'function_call');
+              errorMessage = 'Responses API 応答は未完了: response.incomplete' + (reason ? ' · ' + reason : '');
+              break stream;
             } else if (ev['type'] === 'error') {
-              errorMessage = String(ev['message'] ?? 'Responses API のエラーイベント');
+              errorMessage = describeFailure(ev['error']) ?? String(ev['message'] ?? 'Responses API のエラーイベント');
+              break stream;
             }
           }
         }
       } finally {
-        await reader.cancel();
+        requestSignal.removeEventListener('abort', cancel);
+        cancel();
         reader.releaseLock();
       }
       aborted = signal.aborted;
@@ -234,15 +291,21 @@ export class ResponsesApiModel implements Model {
         connectionLost = isConnectionLoss(e);
         errorMessage = (e as Error).message;
       }
-    }
+    } finally { clearTimeout(timer); }
     if (usage && (usage.input !== undefined || usage.output !== undefined)) yield { type: 'usage', ...usage };
     if (aborted) {
       yield { type: 'finish', stopReason: 'aborted' };
+    } else if (deadline.signal.aborted) {
+      yield { type: 'finish', stopReason: 'error', errorMessage: `モデル応答の無通信が制限時間（${this.timeoutMs}ms）に達しました。自動再送はしません。` };
+    } else if (refusal) {
+      yield { type: 'finish', stopReason: 'error', errorMessage: 'モデルが要求を拒否しました。' + (replaysPrivate ? '' : refusal) };
+    } else if (length) {
+      yield { type: 'finish', stopReason: 'length' };
     } else if (errorMessage !== undefined || !completed) {
       yield { type: 'finish', stopReason: 'error', ...(connectionLost || (!completed && !errorMessage) ? { connectionLost: true } : {}), errorMessage: replaysPrivate ? 'Responses API の継続応答が未完了です (詳細非表示)'
         : errorMessage ?? 'Responses API の完了イベントがない' };
     } else {
-      const items = req.continuation ? replayableOutput(output ?? streamed, calls, sawText) : undefined;
+      const items = req.continuation ? replayableOutput(output ?? streamed, calls, !!receivedText) : undefined;
       if (items) yield { type: 'continuation', value: { kind: 'responses', items } };
       yield { type: 'finish', stopReason: sawFunctionCall ? 'tool-calls' : 'stop' };
     }
