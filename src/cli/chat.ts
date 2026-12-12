@@ -207,7 +207,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
 
   const continuationState = new WeakMap();
   const nextCompletionArt = completionArtPicker();
-  const toolDisplay = new ToolDisplay(session.messages);
+  const toolDisplay = new ToolDisplay(session.messages, number => ui.setToolResult?.(number));
   if (args.resume && session.status !== 'complete' && toolDisplay.size) ui.write(toolDisplay.summary());
   const { model: candidate, baseUrl } = selectInitialConnection(args, config, args['resume'] ? session : undefined);
   let connectionBaseUrl = baseUrl;
@@ -484,6 +484,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
     const original = session.messages[turnStart];
     const input = typeof submission === 'string' ? submission : original?.role === 'user' ? original.content : '';
     turnToolCount = 0;
+    ui.setToolResult?.(null);
     ui.setTurnToolCount?.(turnToolCount);
     // Interactive PDF submissions are already visible while their pages are prepared.
     if (typeof submission === 'string' && (!documentText || !ui.interactive)) ui.write(`\n▶ You: ${input}${images.length ? ` [画像${images.length}枚]` : ''}\n`, 'user');

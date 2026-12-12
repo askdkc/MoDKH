@@ -73,7 +73,10 @@ export class ToolDisplay {
   private jobs = new Map<string, { command: string; startedAt: number }>();
   private resumedFrom = 0;
 
-  constructor(messages: readonly AgentMessage[] = []) {
+  private readonly onResult?: (historyNumber: number) => void;
+
+  constructor(messages: readonly AgentMessage[] = [], onResult?: (historyNumber: number) => void) {
+    this.onResult = onResult;
     for (const message of messages) {
       if (isUserRequest(message)) this.resumedFrom = this.size;
       if (message.role === 'assistant') for (const call of message.toolCalls ?? []) this.register(call);
@@ -115,7 +118,8 @@ export class ToolDisplay {
     const index = this.record(result);
     const entry = this.entries[index];
     if (compact) {
-      return resultSummary(entry, result).map(line => `  ${brief(line)}`).join('\n') + `\n  詳細: /tools ${index + 1}（応答終了後）\n`;
+      this.onResult?.(index + 1);
+      return resultSummary(entry, result).map(line => `  ${brief(line)}\n`).join('');
     }
     if (result.name === 'run_command') return shellOutput(result, entry.command);
     const lines = excerptLines(displayText(result.output).split('\n'), 13);

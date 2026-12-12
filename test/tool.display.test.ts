@@ -12,9 +12,21 @@ test('file operations show the target, not serialized source, while details reta
   assert.match(compact, /作成 · index.html/);
   assert.match(compact, /3000バイト/);
   assert.doesNotMatch(compact, /SOURCE|content=/);
-  assert.match(compact, /\/tools 1/);
+  assert.doesNotMatch(compact, /\/tools|応答終了後/);
   assert.match(view.details('1'), /SOURCE/);
   assert.equal(JSON.stringify({ call, result }), before);
+});
+
+test('parallel results point to the matching history entry even when they finish out of order', () => {
+  const numbers: number[] = [];
+  const view = new ToolDisplay([], number => numbers.push(number));
+  for (const id of ['a', 'b']) view.call({ id, name: 'view_image', args: { path: id + '.jpg' } });
+  for (const id of ['b', 'a']) {
+    const line = view.result({ callId: id, name: 'view_image', status: 'ok', output: id + '.jpg' });
+    assert.equal(line, '  完了 · ' + id + '.jpg\n');
+    assert.ok(view.details(String(numbers.at(-1))).endsWith(id + '.jpg\n'));
+  }
+  assert.deepEqual(numbers, [2, 1]);
 });
 
 test('structured metadata is summarized and unsuccessful shell exits remain unmistakable', () => {

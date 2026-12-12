@@ -50,6 +50,7 @@ export interface ChatTerminal {
   setModel(model: string | null): void;
   setActivity?(activity: string | null, placement?: 'hint'): void;
   setTurnToolCount?(count: number): void;
+  setToolResult?(historyNumber: number | null): void;
   setAnimation?(enabled: boolean): void;
   /** Return an error to keep the draft, or null to accept it. */
   beginFollowups?(submit: FollowupSubmit): (unsent: FollowupDraft[]) => void;
@@ -228,6 +229,7 @@ const SERVERS_HEADING = '言語サーバー';
 /** 右欄に出す browse 実行中の表示。行全体がこの文字列になる。 */
 const BROWSE_ACTIVE_LABEL = 'browse in use';
 const SUBAGENTS_HEADING = 'サブエージェント';
+const TOOLS_HEADING = 'ツール呼び出し';
 const TRANSCRIPT_HISTORY_ROWS = 4000;
 interface LiveFrame {
   top: number;
@@ -294,6 +296,7 @@ export class TerminalUI implements ChatTerminal {
   private activityStarted = 0;
   private progressTimer?: NodeJS.Timeout;
   private usage: UsageTotals | null = null;
+  private toolCommand = '';
   /** Running language servers, refreshed by the owner; null means nothing is running. */
   private servers: readonly RunningServer[] = [];
   private mcpRows: string[] = [];
@@ -531,6 +534,12 @@ export class TerminalUI implements ChatTerminal {
     this.render();
   }
   setUsage(usage: UsageTotals): void { this.usage = usage; this.render(); }
+  setToolResult(historyNumber: number | null): void {
+    const command = historyNumber === null ? '' : `/tools ${historyNumber}`;
+    if (this.toolCommand === command) return;
+    this.toolCommand = command;
+    this.render();
+  }
   /** Browse activity is display state; the browser itself is never started from here. */
   setBrowse(active: boolean): void {
     if (this.closed || this.browse === active) return;
@@ -1292,6 +1301,7 @@ export class TerminalUI implements ChatTerminal {
     const stackUsage = this.usageVisible && !showUsage && columns >= SIDEBAR_WIDTH && rows >= 14;
     const usageRows = showUsage || stackUsage
       ? usageBreakdownLines(this.usage ?? EMPTY_USAGE, SIDEBAR_WIDTH - 4) : [];
+    if (stackUsage && this.toolCommand) usageRows.push(`${TOOLS_HEADING}  ${this.toolCommand}`);
     const stackedHeight = stackUsage ? usageRows.length : 0;
     const files = this.fileOptions();
     const fileRows = files ? Math.max(1, Math.min(files.candidates.length, 4, Math.floor(rows / 6))) : 0;
@@ -1373,8 +1383,12 @@ export class TerminalUI implements ChatTerminal {
     lines.push({ text: fileHint || recallHint + hints, style: '2' });
     // 右側の内訳を置けない端末では、最下段に使用量の要約を残す。
     const badgeRoom = controlWidth - textWidth(this.cwd) - 2;
-    const usageStatus = !this.usageVisible || usageRows.length ? '' : this.usage?.responses
-      ? usageBadgeLine(this.usage, controlWidth) : '計 — tok';
+    let usageStatus = '';
+    if (this.usageVisible && !usageRows.length) {
+      const room = controlWidth - (this.toolCommand ? textWidth(this.toolCommand) + 2 : 0);
+      const badge = this.usage?.responses ? usageBadgeLine(this.usage, room) : '計 — tok';
+      usageStatus = [this.toolCommand, badge].filter(Boolean).join('  ');
+    }
     const usageWidth = textWidth(usageStatus);
     const cwdWidth = textWidth(this.cwd);
     const bottom = usageStatus && badgeRoom >= usageWidth
@@ -1547,15 +1561,20 @@ export class TerminalUI implements ChatTerminal {
     const serverRows = servers.map(server => serverRow(server, this.cwd));
     const rest = this.servers.length - servers.length;
     if (rest > 0 && serverRoom > servers.length) serverRows.push(`ほか${rest}件`);
-    const separatorRoom = serverRoom - serverRows.length;
+    const room = serverRoom - serverRows.length;
+    const toolRows = !this.toolCommand || room < 0 ? [] : room < 2 ? [`${TOOLS_HEADING}  ${this.toolCommand}`]
+      : [TOOLS_HEADING, `直近の結果  ${this.toolCommand}${this.activity ? '（応答後）' : ''}`];
+    const separatorRoom = room - toolRows.length;
     const rule = '─'.repeat(SIDEBAR_WIDTH - 4);
-    const divider = separatorRoom >= 6 ? [' ', rule, ' '] : separatorRoom >= 2 ? [rule] : [];
+    const sections = toolRows.length ? 3 : 2;
+    const divider = separatorRoom >= sections * 3 ? [' ', rule, ' '] : separatorRoom >= sections ? [rule] : [];
     const topPadding = separatorRoom < 0 ? [] : [''];
     const sidebar = [...topPadding, ...usageRows, ...(browseRow ? [browseRow] : []), ...divider,
       `${SUBAGENTS_HEADING} ${this.subagent?.runningCount ?? (this.subagent ? 1 : 0)}稼働 / 累計${this.delegationCount}`];
     if (pane) sidebar.push(`${pane.phase} · ${Math.floor((performance.now() - this.subagentStarted) / 1000)}秒`,
       pane.task.split(/\r?\n/, 1)[0], pane.pluginId);
     sidebar.push(...divider, `${SERVERS_HEADING} ${this.servers.length}稼働`, ...serverRows, ...this.mcpRows);
+    if (toolRows.length) sidebar.push(...divider, ...toolRows);
     const animated = !!this.activity && !this.pending && this.color && this.animationEnabled && rows - sidebar.length >= 4;
     if (animated) sidebar.push(' ', rule, ' ', this.currentWhale());
     return { lines: sidebar, animated };
@@ -1565,7 +1584,7 @@ export class TerminalUI implements ChatTerminal {
     const right = fitText(content, SIDEBAR_WIDTH - 4);
     const border = this.paint('│', ACCENT);
     const heading = content.startsWith(USAGE_HEADING) || content.startsWith(SUBAGENTS_HEADING)
-      || content.startsWith(SERVERS_HEADING) || content === BROWSE_ACTIVE_LABEL;
+      || content.startsWith(SERVERS_HEADING) || content.startsWith(TOOLS_HEADING) || content === BROWSE_ACTIVE_LABEL;
     const style = heading ? '49;1' : '49';
     const padding = ' '.repeat(SIDEBAR_WIDTH - 3 - textWidth(right));
     const panel = this.paint(` ${right}${padding}`, style);

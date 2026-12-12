@@ -191,20 +191,22 @@ test('public CLI terminal path: logo → completion → model providers → conn
     await wait('SOURCE_INSPECTED');
     await wait('何を調べますか');
     assert.doesNotMatch(visible(), /const value = 1/, 'source bodies stay out of the default transcript');
-    assert.match(visible(), /\/tools 1/, 'the compact result offers a concrete details command');
+    assert.match(visible(), /│ ツール呼び出し +│\n.*│ 直近の結果 +\/tools 1 +│/);
+    assert.doesNotMatch(visible(), /詳細: \/tools/);
     assert.doesNotMatch(visible(), /今回のツール実行:/);
     send('/tools 1\r');
     await wait('const value = 1');
     await wait('何を調べますか');
     send('inspect-test\r');
     await wait('TEST_INSPECTED');
-    await wait('詳細: /tools 2');
+    await wait(/│ 直近の結果 +\/tools 2 +│/);
     assert.doesNotMatch(visible(), /今回のツール実行:/);
     await wait(/│ 言語サーバー 1稼働 +│\n.*│ typescript · .*tui-entry-[^ │]+ +│/);
     await wait('何を調べますか');
     send('browse-check\r');
     // 実行中だけ出る。完了後は消える(接続状態ではなく実行状態を表す)。
     await wait(/│ browse in use +│/);
+    assert.doesNotMatch(visible(), /│ 直近の結果 +\/tools 2/);
     await wait('BROWSE_DONE');
     await wait('何を調べますか');
     assert.doesNotMatch(visible(), /browse in use/);

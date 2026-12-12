@@ -507,18 +507,46 @@ test('compact tool output keeps the answer and detail action readable at narrow 
   const { ToolDisplay } = await import('../src/cli/tool-display.ts');
   for (const width of [60, 160]) {
     const t = terminal(width, 30);
-    const view = new ToolDisplay();
+    const view = new ToolDisplay([], number => t.ui.setToolResult(number));
     try {
+      t.ui.write('▶ You: 作成\n', 'user');
+      t.ui.setActivity('ツール結果を処理中');
       t.ui.write(view.call({ id: 'create', name: 'create_file', args: { path: 'index.html', content: 'RAW_SOURCE'.repeat(300) } }));
       t.ui.write(view.result({ callId: 'create', name: 'create_file', status: 'ok', output: 'index.html を作成した (3000バイト)' }));
       t.ui.write('画面を作成しました。次に動作を確認します。\n', 'answer');
       const screen = t.text();
       assert.match(screen, /作成 · index.html/);
-      assert.match(screen, /\/tools 1/);
+      assert.match(screen, /│ ツール呼び出し/);
+      assert.match(screen, /│ [^│\n]*\/tools 1[^│\n]*│/);
+      assert.equal(screen.match(/\/tools 1/g)?.length, 1);
+      if (width === 160) assert.match(screen, /\/tools 1（応答後）/);
       assert.match(screen, /次に動作を確認/);
       assert.doesNotMatch(screen, /RAW_SOURCE|content=/);
+      t.ui.setActivity(null);
+      assert.doesNotMatch(t.text(), /（応答後）/);
+      assert.match(t.text(), /\/tools 1/);
+      t.ui.setToolResult(null);
+      assert.doesNotMatch(t.text(), /\/tools 1/);
     } finally { t.ui.close(); }
   }
+});
+
+test('a batch leaves one tool shortcut as the status area shrinks and expands', () => {
+  const t = terminal(120, 12);
+  try {
+    t.ui.write('▶ You: 画像を確認\n', 'user');
+    t.ui.setUsage({ input: 800, output: 200, responses: 1, cacheRead: 0, cacheWrite: 0 });
+    t.ui.setToolResult(62);
+    t.ui.setToolResult(63);
+    for (const columns of [120, 32, 80]) {
+      t.output.columns = columns;
+      t.output.emit('resize');
+      const screen = t.text();
+      assert.equal(screen.match(/\/tools \d+/g)?.join(), '/tools 63');
+      assert.match(screen, /tok/);
+      assert.ok(screen.split('\n').every(line => textWidth(line) <= columns));
+    }
+  } finally { t.ui.close(); }
 });
 
 test('承認は上下キーで選び Enter で確定し、前の入力は流用しない', async () => {
