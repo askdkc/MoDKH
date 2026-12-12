@@ -18,7 +18,8 @@ function jpegDimensions(bytes: Buffer): [number, number] {
   }
   throw new Error('JPEG画像データが不正です');
 }
-export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+export const MAX_IMAGE_MIB = 32;
+export const MAX_IMAGE_BYTES = MAX_IMAGE_MIB * 1024 * 1024;
 export const MAX_IMAGE_PIXELS = 40_000_000;
 export const MAX_CLIPBOARD_IMAGES = 4;
 export const MAX_IMAGES = 8;
@@ -27,10 +28,12 @@ export const MAX_IMAGES = 8;
 export function parseImage(value: unknown, maxBytes = MAX_IMAGE_BYTES): ImageAttachment {
   if (!value || typeof value !== 'object') throw new Error('画像データが不正です');
   const image = value as Record<string, unknown>;
+  const sizeError = `画像はPNG/JPEG形式・${maxBytes / 1048576} MiB以内で指定してください`;
   if ((image.mediaType !== 'image/png' && image.mediaType !== 'image/jpeg') || typeof image.data !== 'string'
-    || image.data.length > Math.ceil(maxBytes / 3) * 4) throw new Error(`画像はPNG/JPEG形式・${maxBytes / 1048576} MiB以内で指定してください`);
+    || image.data.length > Math.ceil(maxBytes / 3) * 4) throw new Error(sizeError);
   const bytes = Buffer.from(image.data, 'base64');
-  if (bytes.length > maxBytes || bytes.toString('base64') !== image.data) throw new Error('画像データが不正です');
+  if (bytes.length > maxBytes) throw new Error(sizeError);
+  if (bytes.toString('base64') !== image.data) throw new Error('画像データが不正です');
   let width: number, height: number;
   if (image.mediaType === 'image/jpeg') [width, height] = jpegDimensions(bytes);
   else {

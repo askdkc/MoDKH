@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parseImage, parseImages, imageDataUrl, MAX_IMAGE_BYTES, MAX_IMAGES } from '../src/agent/images.ts';
+import { parseImage, parseImages, imageDataUrl, MAX_IMAGES } from '../src/agent/images.ts';
 import { readClipboardImage } from '../src/cli/clipboard.ts';
 import { SessionStore } from '../src/session/store.ts';
 import { toResponsesInput } from '../src/model/chatgpt/responses.ts';
@@ -15,11 +15,21 @@ test('image boundaries reject paths, bad base64, wrong media, oversized and exce
   assert.notEqual(parseImage(image), image);
   assert.deepEqual(parseImages(undefined), []);
   for (const value of [null, {}, { ...image, data: '/tmp/file.png' }, { ...image, data: 'https://example.com/image.png' },
-    { ...image, mediaType: 'image/jpeg' }, { ...image, data: 'not base64!' }, { ...image, data: 'AA==' },
-    { ...image, data: Buffer.alloc(MAX_IMAGE_BYTES + 1).toString('base64') }]) assert.throws(() => parseImage(value));
+    { ...image, mediaType: 'image/jpeg' }, { ...image, data: 'not base64!' }, { ...image, data: 'AA==' }]) assert.throws(() => parseImage(value));
   assert.throws(() => parseImages(Array(MAX_IMAGES + 1).fill(image)), /最大/);
   const huge = Buffer.from(image.data, 'base64'); huge.writeUInt32BE(100000, 16); huge.writeUInt32BE(100000, 20);
   assert.throws(() => parseImage({ ...image, data: huge.toString('base64') }), /画素/);
+});
+
+test('clipboard accepts 32 MiB and reports the limit even one byte over with the same base64 length', async () => {
+  const limit = 32 * 1024 * 1024;
+  const bytes = Buffer.alloc(limit + 1);
+  Buffer.from(image.data, 'base64').copy(bytes);
+  const read = (size: number) => readClipboardImage(new AbortController().signal, {
+    platform: 'darwin', command: async () => JSON.stringify({ ...image, data: bytes.subarray(0, size).toString('base64') }),
+  });
+  assert.equal(Buffer.byteLength((await read(limit)).data, 'base64'), limit);
+  await assert.rejects(read(limit + 1), /32 MiB/);
 });
 
 test('clipboard errors and cancellation do not read or substitute clipboard text', async () => {

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import sharp from 'sharp';
 import { MAC_IMAGE_SCRIPT, MAC_TEXT_SCRIPT } from '../src/cli/clipboard.ts';
 import { parseImage } from '../src/agent/images.ts';
 
@@ -23,6 +24,18 @@ for (const tiff of [false, true]) {
     assert.equal(bytes.readUInt32BE(20), 1);
   });
 }
+
+test('macOS converts a 5K clipboard TIFF larger than 40 MiB before checking PNG size', { skip: process.platform !== 'darwin' }, async () => {
+  const input = await sharp({ create: { width: 5120, height: 2880, channels: 3, background: 'white' } })
+    .tiff({ compression: 'none' }).toBuffer();
+  assert.ok(input.length > 40 * 1024 * 1024);
+  const board = `({changeCount:1, dataForType:type => type === 'public.tiff'
+    ? $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile : {isNil:()=>true}})`;
+  const source = MAC_IMAGE_SCRIPT.replace('$.NSPasteboard.generalPasteboard', board);
+  const output = execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', source], { input, encoding: 'utf8', timeout: 10000 });
+  const png = Buffer.from(parseImage(JSON.parse(output)).data, 'base64');
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [5120, 2880]);
+});
 
 test('macOS transcript copy writes only plain string data to the pasteboard', { skip: process.platform !== 'darwin' }, () => {
   const text = '都度の許可なし\n    browse';

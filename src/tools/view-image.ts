@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS, parseImage } from '../agent/images.ts';
+import { MAX_IMAGE_BYTES, MAX_IMAGE_MIB, MAX_IMAGE_PIXELS, parseImage } from '../agent/images.ts';
 import { ToolError, type Tool } from '../agent/types.ts';
 import { resolveInRoot, assertRealInRoot } from './guard.ts';
 
@@ -20,7 +20,7 @@ async function workspaceImage(bytes: Buffer) {
 export const viewImageTool: Tool = {
   readOnly: true,
   name: 'view_image',
-  description: '作業ルート内のPNG・JPEGを画像として確認する（5 MiB以内）。3Dゲームは実際の操作前後の画面、写実的な人物は全身と顔の寄りをレンダーして確認し、形状・材質・照明の修正に使う。',
+  description: `作業ルート内のPNG・JPEGを画像として確認する（${MAX_IMAGE_MIB} MiB以内）。3Dゲームは実際の操作前後の画面、写実的な人物は全身と顔の寄りをレンダーして確認し、形状・材質・照明の修正に使う。`,
   parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
   async execute(args, ctx) {
     const file = resolveInRoot(ctx.root, args.path);
@@ -30,7 +30,7 @@ export const viewImageTool: Tool = {
     try {
       const stat = fs.fstatSync(fd);
       if (!stat.isFile() || stat.size > MAX_IMAGE_BYTES) {
-        throw new ToolError('INVALID_IMAGE', '5 MiB以内のPNGまたはJPEGファイルを指定してください');
+        throw new ToolError('INVALID_IMAGE', `${MAX_IMAGE_MIB} MiB以内のPNGまたはJPEGファイルを指定してください`);
       }
       const bytes = Buffer.alloc(stat.size);
       let offset = 0;

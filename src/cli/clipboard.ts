@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
-import { MAX_IMAGE_BYTES, parseImage, type ImageAttachment } from '../agent/images.ts';
+import { MAX_IMAGE_BYTES, MAX_IMAGE_MIB, MAX_IMAGE_PIXELS, parseImage, type ImageAttachment } from '../agent/images.ts';
 
 /** Read only on an explicit Ctrl+V. No clipboard text, files, credentials or network access. */
 export const MAC_IMAGE_SCRIPT = `
@@ -12,14 +12,15 @@ let data = board.dataForType('public.png');
 if (data.isNil()) {
   const tiff = board.dataForType('public.tiff');
   if (tiff.isNil()) throw new Error('クリップボードに画像がありません');
-  if (Number(tiff.length) > 40 * 1024 * 1024) throw new Error('画像が大きすぎます');
+  // Allow four bytes per pixel plus TIFF headers before converting to PNG.
+  if (Number(tiff.length) > ${MAX_IMAGE_PIXELS * 4 + 8 * 1024 * 1024}) throw new Error('画像が大きすぎます');
   const bitmap = $.NSBitmapImageRep.imageRepWithData(tiff);
   if (bitmap.isNil()) throw new Error('画像を読み取れません');
-  if (Number(bitmap.pixelsWide) * Number(bitmap.pixelsHigh) > 40000000) throw new Error('画像は4,000万画素以内にしてください');
+  if (Number(bitmap.pixelsWide) * Number(bitmap.pixelsHigh) > ${MAX_IMAGE_PIXELS}) throw new Error('画像は4,000万画素以内にしてください');
   data = bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary);
 }
 if (data.isNil()) throw new Error('PNGへの変換に失敗しました');
-if (Number(data.length) > ${MAX_IMAGE_BYTES}) throw new Error('画像は1枚5 MiB以内にしてください');
+if (Number(data.length) > ${MAX_IMAGE_BYTES}) throw new Error('画像は1枚${MAX_IMAGE_MIB} MiB以内にしてください');
 if (Number(board.changeCount) !== revision) throw new Error('クリップボードが変更されました。もう一度Ctrl+Vしてください');
 JSON.stringify({mediaType:'image/png', data:ObjC.unwrap(data.base64EncodedStringWithOptions(0))});
 `;

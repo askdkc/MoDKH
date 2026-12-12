@@ -16,12 +16,18 @@ import { screenFrom } from './tui.screen.ts';
 const { runChat } = await import(process.env.MODKH_TEST_CHAT ?? new URL('../src/cli/chat.ts', import.meta.url).href);
 const terminalEntry = process.env.MODKH_TEST_TERMINAL ? pathToFileURL(process.env.MODKH_TEST_TERMINAL).href : new URL('../src/cli/terminal.ts', import.meta.url).href;
 const { TerminalUI } = await import(terminalEntry);
-const image = { mediaType: 'image/png' as const, data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg==' };
+const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg==';
 
 for (const scenario of ['clipboard only', 'with file mentions', 'provider rejects images']) {
   const withFiles = scenario === 'with file mentions';
   const rejected = scenario === 'provider rejects images';
   test(`clipboard image and multiline text reach the real chat API and journal (${scenario})`, async () => {
+    // A 2560×1440 RGB screenshot is over 10 MiB with PNG compression disabled.
+    const data = scenario === 'clipboard only'
+      ? (await sharp({ create: { width: 2560, height: 1440, channels: 3, background: 'white' } })
+        .png({ compressionLevel: 0 }).toBuffer()).toString('base64')
+      : tinyPng;
+    const image = { mediaType: 'image/png' as const, data };
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-composer-flow-'));
     const previousHome = process.env.MODKH_HOME;
     process.env.MODKH_HOME = home;

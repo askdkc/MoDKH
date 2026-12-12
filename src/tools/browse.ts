@@ -7,7 +7,7 @@ import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
 import { ToolError, type AgentMessage, type Tool } from '../agent/types.ts';
-import { MAX_IMAGE_BYTES, parseImage } from '../agent/images.ts';
+import { MAX_IMAGE_BYTES, MAX_IMAGE_MIB, parseImage } from '../agent/images.ts';
 import { browseExecutable } from './browser-capability.ts';
 
 import { browseRef, isKnownTab, tabId, readOnlyBrowseAction, rejectedBrowseTarget, staleBrowseRef } from './browse-protocol.ts';
@@ -346,7 +346,7 @@ ${(failure.stderr || failure.stdout || failure.message).slice(0, 4096)}` };
 /** PNG/JPEG capture as an attachment. Missing or unusable files keep the text result. */
 async function readCapture(file: string): Promise<{ image?: ReturnType<typeof parseImage>; note?: string }> {
   try {
-    if (fs.statSync(file).size > MAX_IMAGE_BYTES) throw new Error('画像は5 MiB以内で指定してください');
+    if (fs.statSync(file).size > MAX_IMAGE_BYTES) throw new Error(`画像は${MAX_IMAGE_MIB} MiB以内で指定してください`);
     const bytes = fs.readFileSync(file);
     const mediaType = bytes[0] === 0xff && bytes[1] === 0xd8 ? 'image/jpeg' : 'image/png';
     return { image: parseImage({ mediaType, data: bytes.toString('base64') }) };
