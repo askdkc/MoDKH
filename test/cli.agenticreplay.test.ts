@@ -1,8 +1,9 @@
 import { readSealedReplay } from './sealed-replay.ts';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -375,6 +376,127 @@ AGENTICREPLAY_TLS_CA="$REPLAY_TEST_CA" exec "$@"
     assert.equal((output.match(/記録対象外/g) ?? []).length, proxy ? 0 : 1, output);
     if (!proxy) assert.match(output, /models\.other\.test は記録対象外/);
   }
+});
+
+test('provider changes register only new HTTPS origins on the recorder child channel', {
+  skip: process.platform === 'win32', timeout: 30_000,
+}, t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-replay-ipc-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const run = path.join(root, 'runs', 'fixture');
+  fs.mkdirSync(path.join(run, 'tls'), { recursive: true });
+  fs.writeFileSync(path.join(run, 'events.jsonl'), JSON.stringify({
+    type: 'note', attrs: { rule: 'tls_intercept', hosts: 'api.deepseek.com' },
+  }) + '\n');
+  fs.writeFileSync(path.join(root, 'config.json'), JSON.stringify({ model: 'deepseek/previous' }));
+  fs.writeFileSync(path.join(root, 'agenticreplay'), `#!/usr/bin/env node
+const fs = require('node:fs');
+if (process.argv[2] === 'version') { console.log('fixture'); process.exit(0); }
+if (process.env.MODKH_AGENTICREPLAY_TLS_IPC !== '1') process.exit(1);
+const [node, ...args] = process.argv.slice(process.argv.indexOf('--') + 1);
+const child = require('node:child_process').spawn(node, args, {
+  env: { ...process.env, AGENTICREPLAY_TLS_CA: process.env.TEST_CA, HTTPS_PROXY: 'http://127.0.0.1:19999' },
+  stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
+});
+child.on('message', message => {
+  fs.appendFileSync('registrations', JSON.stringify(message) + '\\n');
+  child.send({ type: 'tls.registered', id: message.id, ok: true });
+});
+child.on('close', code => process.exit(code ?? 1));
+`, { mode: 0o700 });
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: root + path.delimiter + process.env.PATH,
+    TEST_CA: path.join(run, 'tls', 'ca.crt'), MODKH_HOME: root, MODKH_PLAIN: '1', MODKH_AGENTICREPLAY: '1',
+    DEEPSEEK_API_KEY: 'fixture', OPENCODE_API_KEY: 'fixture' };
+  for (const name of ['AGENTICREPLAY_TLS_CA', 'AGENTICREPLAY_PROXY_URL', 'OPENCODE_GO_BASE_URL', 'OPENCODE_BASE_URL']) delete env[name];
+  const result = spawnSync(process.execPath, [entry], { cwd: root, env, encoding: 'utf8', timeout: 20_000,
+    input: '/connect opencode-go/first\n/connect opencode/second\n/connect deepseek/previous\n'
+      + '/connect opencode/third --base-url https://models.example:8443/private/v1?key=secret\n/exit\n' });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(fs.readFileSync(path.join(root, 'registrations'), 'utf8').trim().split('\n').map(line => JSON.parse(line)), [
+    { type: 'tls.register', id: 1, origin: 'https://opencode.ai' },
+    { type: 'tls.register', id: 2, origin: 'https://models.example:8443' },
+  ]);
+});
+
+test('real AgenticReplay captures OpenCode Go and Zen after switching from a saved provider', {
+  skip: process.env.MODKH_TEST_REAL_AGENTICREPLAY !== '1', timeout: 30_000,
+}, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-replay-opencode-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, 'config.json'), JSON.stringify({ model: 'ollama/previous' }));
+  const cert = path.join(root, 'cert.pem');
+  const key = path.join(root, 'key.pem');
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+    '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', key, '-out', cert], { stdio: 'ignore' });
+  const received: string[] = [];
+  const token = 'fixture-opencode-credential';
+  const server = https.createServer({ cert: fs.readFileSync(cert), key: fs.readFileSync(key) }, (req, res) => {
+    req.resume();
+    received.push(req.method + ' ' + req.url);
+    if (req.headers.authorization !== 'Bearer ' + token || !req.headers['x-opencode-session']) {
+      res.writeHead(401).end();
+      return;
+    }
+    if (req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: [{ id: 'fixture' }] }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(`data: ${JSON.stringify({
+      id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture',
+      choices: [{ index: 0, delta: { content: 'OPENCODE_OK' }, finish_reason: 'stop' }],
+    })}\n\ndata: [DONE]\n\n`);
+  });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const origin = 'https://127.0.0.1:' + (server.address() as AddressInfo).port;
+  const env: NodeJS.ProcessEnv = { ...process.env, MODKH_HOME: root, MODKH_PLAIN: '1', MODKH_AGENTICREPLAY: '1',
+    OPENCODE_API_KEY: token, OPENCODE_GO_BASE_URL: origin + '/zen/go/v1', OPENCODE_BASE_URL: origin + '/zen/v1',
+    NODE_EXTRA_CA_CERTS: cert, AGENTICREPLAY_TLS_UPSTREAM_CA: cert };
+  delete env.AGENTICREPLAY_TLS_CA;
+  delete env.AGENTICREPLAY_PROXY_URL;
+  delete env.OLLAMA_BASE_URL;
+  delete env.NODE_TLS_REJECT_UNAUTHORIZED;
+  // The recorder replaces NODE_EXTRA_CA_CERTS in its child. Also trust this fixture's
+  // cert there for the direct loopback catalogue GET on pre-registration recorders.
+  const trust = path.join(root, 'trust.mjs');
+  fs.writeFileSync(trust, `import tls from 'node:tls';
+import fs from 'node:fs';
+tls.setDefaultCACertificates([...tls.getCACertificates(), fs.readFileSync(${JSON.stringify(cert)}, 'utf8')]);
+if (process.send) fs.writeFileSync(${JSON.stringify(path.join(root, 'ipc'))}, '1');`);
+  const child = spawn(process.execPath, ['--import', trust, entry], { cwd: root, env });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
+  let output = '';
+  child.stdout.on('data', data => { output += data; });
+  child.stderr.on('data', data => { output += data; });
+  child.stdin.end('/connect opencode-go\n2\nfirst request\n/connect opencode/fixture\nsecond request\n/exit\n');
+  const status = await new Promise<number | null>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', resolve);
+  });
+  assert.equal(status, 0, output);
+  assert.doesNotMatch(output, /記録対象外/);
+  assert.deepEqual(received, ['GET /zen/go/v1/models', 'POST /zen/go/v1/chat/completions', 'POST /zen/v1/chat/completions'], output);
+  assert.equal(output.match(/OPENCODE_OK/g)?.length, 2, output);
+  const runs = path.join(root, '.agenticreplay/runs');
+  const dirs = fs.readdirSync(runs);
+  assert.equal(dirs.length, 1);
+  const run = path.join(runs, dirs[0]);
+  const events = readSealedReplay(run);
+  if (fs.existsSync(path.join(root, 'ipc'))) {
+    const added = events.filter(e => e.attrs?.rule === 'tls_intercept_added');
+    assert.deepEqual(added.map(e => e.attrs.origin), [origin]);
+    const requests = events.filter(e => e.type === 'net.request' && e.attrs?.phase === 'body');
+    assert.deepEqual(requests.map(e => e.attrs.method + ' ' + e.attrs.path), received);
+    assert.ok(requests.every(e => e.seq > added[0].seq && e.attrs.intercepted));
+  }
+  assert.ok(!JSON.stringify(events).includes(token));
+  assert.equal(events.filter(e => e.type === 'model.request').length, 2);
+  assert.equal(events.filter(e => e.type === 'model.response').length, 2);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(run, 'manifest.json'), 'utf8')).capture.status, 'complete');
 });
 
 test('AgenticReplay records local HTTP model calls after switching providers', {

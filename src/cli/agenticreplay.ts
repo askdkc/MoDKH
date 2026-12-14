@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync,
 import { constants, devNull, tmpdir } from 'node:os';
 import path from 'node:path';
 import { adoptAgenticReplayToolTransport } from '../agent/tool-recording.ts';
-import { configureHttpModelRecording } from '../model/record-fetch.ts';
+import { canForwardModel, configureHttpModelRecording, hasModelRecordingRoute, setModelRecordingRoute } from '../model/record-fetch.ts';
 import { isLocalModelProvider } from '../model/providers.ts';
 import { SessionStore } from '../session/store.ts';
 import { loadConfig } from './config.ts';
@@ -218,9 +218,9 @@ export function parseInterceptedHosts(stderr: string): string[] {
  */
 export function classifyHost(host: string | undefined, scope: RecordingScope): 'recorded' | 'not-recorded' | 'unknown' {
   if (!scope.active || !host) return 'unknown';
-  const name = host.toLowerCase();
+  const name = host.toLowerCase().replace(/\.$/, '');
   const matches = (pattern: string): boolean => {
-    const rule = pattern.toLowerCase();
+    const rule = pattern.toLowerCase().replace(/\.$/, '');
     if (rule === name) return true;
     // `*.example.com` はサブドメインにだけ一致する(apex を含まない)。
     return rule.startsWith('*.') && name.endsWith(rule.slice(1)) && name.length > rule.length - 1;
@@ -236,6 +236,54 @@ export function formatHostCoverageNotice(host: string, scope: RecordingScope): s
   if (classifyHost(host, scope) !== 'not-recorded') return undefined;
   const safe = /^[a-z0-9.:[\]-]{1,253}$/i.test(host) ? host : 'この接続先';
   return `(記録: ${safe} は記録対象外です。この接続先の通信は残りません。記録するなら起動時に指定してください)\n`;
+}
+
+let recordingScope: RecordingScope | undefined;
+let registrationId = 0;
+let tlsDispatcher: import('undici').ProxyAgent | undefined;
+
+// The recorder alone owns the live allowlist. Wait for its reply before the first CONNECT.
+// Older recorders launch us without IPC. Never block chat on a missing or broken channel.
+function registerOrigin(origin: string): Promise<boolean> {
+  if (!process.connected || !process.send) return Promise.resolve(false);
+  const send = process.send.bind(process);
+  const id = ++registrationId;
+  return new Promise(resolve => {
+    const finish = (ok: boolean) => {
+      clearTimeout(timer);
+      process.off('message', onReply);
+      process.off('disconnect', disconnected);
+      resolve(ok);
+    };
+    const disconnected = () => finish(false);
+    const onReply = (message: unknown) => {
+      const reply = message as { type?: string; id?: number; ok?: boolean } | null;
+      if (reply?.type === 'tls.registered' && reply.id === id) finish(reply.ok === true);
+    };
+    const timer = setTimeout(disconnected, 1000);
+    process.on('message', onReply);
+    process.once('disconnect', disconnected);
+    try {
+      send({ type: 'tls.register', id, origin }, error => { if (error) disconnected(); });
+    } catch { disconnected(); }
+  });
+}
+
+export async function prepareProviderRecording(provider: string, baseUrl: string | undefined): Promise<string | undefined> {
+  const url = URL.parse(baseUrl ?? '');
+  if (url?.protocol !== 'https:') return;
+  // Externally wrapped sessions retain coverage warnings but do not own the IPC channel.
+  const scope = recordingScope ?? readRecordingScope();
+  if (!scope?.active) return;
+  if (classifyHost(url.hostname, scope) === 'recorded' || hasModelRecordingRoute(url.origin)) return;
+  if (!canForwardModel(url) || /[,*]/.test(url.hostname)) return formatHostCoverageNotice(url.hostname, scope);
+  if (isLocalModelProvider(provider)) return; // Already routed through /forward/.
+  if (tlsDispatcher && await registerOrigin(url.origin)) {
+    setModelRecordingRoute(url.origin, tlsDispatcher);
+    return `(記録: このセッションの HTTPS 記録対象に ${url.host} を追加しました)\n`;
+  }
+  // AgenticReplay 0.1.36 supports per-request forwarding with upstream TLS verification.
+  setModelRecordingRoute(url.origin, 'forward');
 }
 
 /**
@@ -286,6 +334,8 @@ export async function recordChat(
     // The recorder starts in the workspace, while chat resolves CLI paths from the launch directory.
     process.chdir(launchCwd);
     delete process.env.MODKH_AGENTICREPLAY_LAUNCH_CWD;
+    const useIpc = process.env.MODKH_AGENTICREPLAY_TLS_IPC === '1' && process.connected;
+    delete process.env.MODKH_AGENTICREPLAY_TLS_IPC;
     // The recorder has negotiated the run's frame channel. Restore the caller's
     // environment before loading the model or executing any tool.
     const previous = process.env.MODKH_AGENTICREPLAY_RESTORE_TOOL_FILE;
@@ -299,10 +349,12 @@ export async function recordChat(
       localRecordingNotice = '(記録: ツール状態を記録できません。AgenticReplay から状態通知の保存先が渡されませんでした)\n';
     }
     if (!process.env.AGENTICREPLAY_TLS_CA) return undefined;
-    const { EnvHttpProxyAgent, setGlobalDispatcher } = await import('undici');
+    const { EnvHttpProxyAgent, ProxyAgent, setGlobalDispatcher } = await import('undici');
     // AgenticReplay uses the negotiated protocol upstream too. Some model APIs only offer HTTP/1.1.
     setGlobalDispatcher(new EnvHttpProxyAgent({ requestTls: { allowH2: false } }));
-    configureHttpModelRecording(process.env.HTTPS_PROXY);
+    const proxy = configureHttpModelRecording(process.env.HTTPS_PROXY);
+    recordingScope = readRecordingScope();
+    tlsDispatcher = useIpc && proxy ? new ProxyAgent({ uri: proxy, requestTls: { allowH2: false } }) : undefined;
     return undefined;
   }
   adoptAgenticReplayToolTransport();
@@ -359,7 +411,7 @@ export async function recordChat(
       process.execPath, ...process.execArgv, entry, ...childArgs,
     ], { cwd, stdio: 'inherit', env: {
       ...launchEnv, ...(args.apikey ? { MODKH_AGENTICREPLAY_APIKEY: args.apikey } : {}),
-      MODKH_TOOL_RECORD_FILE: userToolFile || devNull,
+      MODKH_TOOL_RECORD_FILE: userToolFile || devNull, MODKH_AGENTICREPLAY_TLS_IPC: '1',
       MODKH_AGENTICREPLAY_RESTORE_TOOL_FILE: userToolFile ? '' : userToolFile === undefined ? 'unset' : 'empty',
       AGENTICREPLAY_CONTINUE_ON_STORAGE_LIMIT: '1', MODKH_AGENTICREPLAY_LAUNCH_CWD: process.cwd(), MODKH_AGENTICREPLAY_RECEIPT: receipt,
     } });

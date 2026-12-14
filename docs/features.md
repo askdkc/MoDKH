@@ -40,7 +40,9 @@ modkh --lean /path/to/lean --lean-contract Expected.lean --lean-theorem toggle_t
 
 ## 通信記録
 
-`agenticreplay version` が成功する環境では、[AgenticReplay](https://github.com/askdkc/AgenticReplay) がモデル API の通信をワークスペースの `.agenticreplay/runs/` に記録します。Ollama や LM Studio などの HTTP モデル API も対象です。HTTPS は AgenticReplay の既定ホストと、起動時に `--base-url` で指定したホストを記録します。記録を止めて起動するには `MODKH_AGENTICREPLAY=0 modkh` を使います。
+`agenticreplay version` が成功する環境では、[AgenticReplay](https://github.com/askdkc/AgenticReplay) がモデル API の通信をワークスペースの `.agenticreplay/runs/` に記録します。Ollama や LM Studio などの HTTP モデル API も対象です。HTTPS は AgenticReplay の既定ホストと、起動時のモデルの接続先を記録します。記録を止めて起動するには `MODKH_AGENTICREPLAY=0 modkh` を使います。
+
+`modkh` の起動後に `/connect opencode-go`（Go）や `/connect opencode`（Zen）でモデルを選んだ場合も、最初のリクエストから記録されます。ホストの追加に対応した AgenticReplay では、モデル一覧の取得前に接続先のホストとポートをその実行の記録対象に追加します。以降、同じ接続先を通るほかの HTTPS 通信も記録対象になります。AgenticReplay 0.1.36 ではモデルへの POST を記録用プロキシに転送します。一覧の取得が記録されず、実行全体が「不完全」と表示されることがあります。
 
 長時間の作業で AgenticReplay のイベントログが保存上限に達した場合は、そこまでの記録を「不完全」として残し、モデルとの会話を続けます。この動作には `AGENTICREPLAY_CONTINUE_ON_STORAGE_LIMIT` に対応した AgenticReplay が必要です。公開版 0.1.27 を使う場合は、`MODKH_AGENTICREPLAY=0 modkh` で通信記録を無効にしても、MoDKH の会話履歴は保存されます。
 

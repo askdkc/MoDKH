@@ -1,3 +1,4 @@
+import { fetchModel } from '../model/record-fetch.ts';
 import { modelBaseUrl } from '../model/factory.ts';
 import { providerDefinition, supportsLiveModels } from '../model/providers.ts';
 import { resolveApiKey } from './keys.ts';
@@ -75,7 +76,7 @@ export async function fetchProviderModels(
     ? `${base}${definition.modelsPath}?key=${encodeURIComponent(key ?? '')}`
     : `${base}${definition.modelsPath}`;
   try {
-    const response = await fetch(url, {
+    const response = await fetchModel(url, {
       headers, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(MODELS_TIMEOUT_MS)]),
     });
     if (!response.ok) return { ids: [], note: `HTTP ${response.status}` };

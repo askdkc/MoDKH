@@ -57,6 +57,7 @@ if [ "$REPLAY_ONLY" = 1 ]; then
   sh scripts/assert-replay-tap.sh "$WORK/replay-tarball.tap" \
     'a full AgenticReplay event log still allows the answer and the following turn' \
     'a rotated AgenticReplay event log stays complete when only the file budget is small' \
+    'real AgenticReplay captures OpenCode Go and Zen after switching from a saved provider' \
     'real AgenticReplay merges the receipt with proxy evidence and records it without another POST' \
     'real AgenticReplay records interruptions, retries, denials and background jobs' \
     'real AgenticReplay isolates foreground child receipts' \

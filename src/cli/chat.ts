@@ -24,7 +24,7 @@ import { PluginManager } from '../plugins/manager.ts';
 import { SubagentService, subagentTools } from '../subagents/service.ts';
 import type { DelegationRequest } from '../subagents/types.ts';
 import { runDirectAgent } from './agents.ts';
-import { formatHostCoverageNotice, readRecordingScope, reportLocalRecordingLimit } from './agenticreplay.ts';
+import { prepareProviderRecording, reportLocalRecordingLimit } from './agenticreplay.ts';
 import { providerSubagentLimit, parseSubagentLimit } from '../subagents/limits.ts';
 import { parseAgentSettings } from '../subagents/settings.ts';
 import { projectMcpTools } from '../tools/project-mcp.ts';
@@ -34,7 +34,6 @@ import { JobRegistry } from '../tools/jobs.ts';
 import { runAgentLoop } from '../agent/loop.ts';
 import { prepareSkillContext, mergeSkillContext, removeSkillSection, type SkillContext } from '../agent/skills.ts';
 import { isLocalModelProvider } from '../model/providers.ts';
-import { forwardsLocalModel } from '../model/record-fetch.ts';
 import { parseModelRef, providerKeyEnv, modelBaseUrl as modelBaseUrlFor } from '../model/factory.ts';
 import { createHash } from 'node:crypto';
 import { selectModel } from './models.ts';
@@ -906,18 +905,9 @@ export async function runChat(opts: ChatOptions): Promise<void> {
     }
   };
 
-  /**
-   * 接続先がこの実行の記録対象か照合し、対象外のときだけ一度知らせる。
-   * 記録器が動いていない・対象かどうか判定できない場合は何も言わない(未確認を警告にしない)。
-   */
-  const reportRecordingCoverage = (target: ChatTerminal, ref: string, baseUrl?: string): void => {
-    const provider = parseModelRef(ref).provider;
-    const url = URL.parse(modelBaseUrlFor(provider, baseUrl) ?? '');
-    if (url?.protocol !== 'https:' || (isLocalModelProvider(provider) && forwardsLocalModel(url))) return;
-    const scope = readRecordingScope();
-    if (!scope?.active) return;
-    const notice = formatHostCoverageNotice(url.hostname, scope);
-    if (notice) target.write(notice);
+  const prepareRecording = async (provider: string, baseUrl?: string): Promise<void> => {
+    const notice = await prepareProviderRecording(provider, modelBaseUrlFor(provider, baseUrl));
+    if (notice) ui.write(notice);
   };
 
   const connectModel = async (ref: string, baseUrl?: string): Promise<void> => {
@@ -933,6 +923,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
       const provider = parseModelRef(ref).provider;
       const nextModel = makeModel(ref, baseUrl, fixedSkip,
         connectionKey(provider, baseUrl), { timeoutMs });
+      await prepareRecording(provider, baseUrl);
       session.setConnection(ref, baseUrl);
       model = nextModel;
       lastContextTokens = undefined;
@@ -944,9 +935,6 @@ export async function runChat(opts: ChatOptions): Promise<void> {
       connectionBaseUrl = baseUrl;
       ui.setModel(ref);
       ui.write(`接続しました: ${ref} (API到達は送信時に確認)\n`);
-      // 記録は起動時の対象ホストに固定される。切り替え先が対象外なら、その区間が
-      // 記録に残らないことを一度だけ伝える。接続自体は止めない。
-      reportRecordingCoverage(ui, ref, baseUrl);
       // 次回起動時に同じ接続で開けるよう保存する(workspace外の設定ディレクトリに書く)。
       if (ref.startsWith('fixed/')) {
         ui.write('(検証専用: 依頼を解釈しない固定手順です。通常の接続設定には保存しません)\n');
@@ -1029,6 +1017,8 @@ export async function runChat(opts: ChatOptions): Promise<void> {
         try { saveKey(target, key); ui.write(`(${provider.key} を保存しました)\n`); }
         catch (e) { ui.write(`(キーを保存できません: ${(e as Error).message} — このセッションでは使用します)\n`); }
       }
+      // The picker itself opens an HTTPS connection before the model is selected.
+      await prepareRecording(target);
       const selected = await chooseProviderModel(ui, target);
       if (selected) await connectModel(selected);
       return;
