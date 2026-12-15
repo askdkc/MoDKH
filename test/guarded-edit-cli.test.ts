@@ -10,7 +10,7 @@ import type { AddressInfo } from 'node:net';
 
 const entry = process.env.MODKH_TEST_ENTRY ?? new URL('../src/index.ts', import.meta.url).pathname;
 const modes = ['sequential', 'plain-batch', 'guarded-batch', 'enabled-sequential'] as const;
-type Mode = typeof modes[number];
+type Mode = typeof modes[number] | 'default-group';
 type Message = { role: string; content: string };
 type Result = { status: string; output: string };
 
@@ -22,19 +22,23 @@ async function trial(mode: Mode, exercise: number, shouldEdit: boolean, shouldPa
   fs.mkdirSync(root);
   fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ language: { autoInstall: false }, memory: { enabled: false } }));
   const old = JSON.stringify({ exercise, enabled: false });
-  const next = JSON.stringify({ exercise, enabled: true });
+  const next = JSON.stringify({ exercise: mode === 'default-group' ? 2 : exercise, enabled: true });
   fs.writeFileSync(path.join(root, 'settings.json'), old);
   fs.writeFileSync(path.join(root, 'check.mjs'), [
     'import { readFileSync, appendFileSync } from "node:fs";',
     'import assert from "node:assert/strict";',
     'appendFileSync("check-ran", "started\\n");',
     `assert.equal(JSON.parse(readFileSync("settings.json", "utf8")).enabled, ${shouldPass});`,
+    ...(mode === 'default-group' ? ['assert.equal(JSON.parse(readFileSync("settings.json", "utf8")).exercise, 2);'] : []),
     'console.log("VERIFIED_FIXTURE");',
   ].join('\n'));
   const observed: { bytes: number; messages: Message[]; guard: boolean }[] = [];
-  const edit = { id: 'edit-1', name: 'edit_file', args: { path: 'settings.json', old_string: shouldEdit ? old : 'not present', new_string: next } };
+  const edit = mode === 'default-group' ? { id: 'edit-1', name: 'edit_file', args: {
+    path: 'settings.json', old_string: '"enabled":false', new_string: '"enabled":true',
+    additional_edits: [{ old_string: shouldEdit ? '"exercise":1' : '"exercise":99', new_string: '"exercise":2' }],
+  } } : { id: 'edit-1', name: 'edit_file', args: { path: 'settings.json', old_string: shouldEdit ? old : 'not present', new_string: next } };
   const check = { id: 'check-1', name: 'run_command', args: { command: 'node check.mjs',
-    ...(mode === 'guarded-batch' ? { if_edit_succeeds: true } : {}) } };
+    ...(mode === 'guarded-batch' || mode === 'default-group' ? { if_edit_succeeds: true } : {}) } };
   const results = (messages: Message[]): Result[] => messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content));
   const server = http.createServer((req, res) => {
     let raw = '';
@@ -60,6 +64,7 @@ async function trial(mode: Mode, exercise: number, shouldEdit: boolean, shouldPa
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const env: NodeJS.ProcessEnv = { ...process.env, MODKH_HOME: home, MODKH_PLAIN: '1',
     MODKH_EXPERIMENT_GUARDED_EDIT_CHECK: enabled ? '1' : '0' };
+  if (mode === 'default-group') delete env.MODKH_EXPERIMENT_GUARDED_EDIT_CHECK;
   delete env.NODE_TEST_CONTEXT;
   const t0 = performance.now();
   const child = spawn(process.execPath, [entry, 'chat', '--cwd', root, '--model', 'compatible/fixture',
@@ -72,8 +77,9 @@ async function trial(mode: Mode, exercise: number, shouldEdit: boolean, shouldPa
   child.stdin.end('Enable the setting and run the existing check.\n/exit\n');
   try {
     assert.equal(await exit, 0, output);
+    const saved = fs.readFileSync(path.join(root, 'settings.json'), 'utf8');
     return { requests: observed.length, bytes: observed.reduce((total, item) => total + item.bytes, 0),
-      elapsedMs: Math.round(performance.now() - t0), output, updated: fs.readFileSync(path.join(root, 'settings.json'), 'utf8') === next,
+      elapsedMs: Math.round(performance.now() - t0), output, updated: saved === next, unchanged: saved === old,
       starts: fs.existsSync(path.join(root, 'check-ran')) ? fs.readFileSync(path.join(root, 'check-ran'), 'utf8').trim().split('\n').length : 0,
       guardInSchema: observed[0]?.guard, results: results(observed.at(-1)?.messages ?? []) };
   } finally {
@@ -111,4 +117,17 @@ test('CLI keeps a failed verification as a failed command, not a passed test', a
   assert.equal(r.updated, true);
   assert.match(r.output, /BENCH_NOT_VERIFIED/);
   assert.match(r.results.at(-1)?.output ?? '', /exit code: 1/);
+});
+
+test('default CLI verifies a grouped edit in two requests and skips the command on a stale match', async () => {
+  for (const valid of [true, false]) {
+    const r = await trial('default-group', 1, valid);
+    assert.equal(r.guardInSchema, true);
+    assert.equal(r.requests, 2);
+    assert.equal(r.updated, valid);
+    assert.equal(r.unchanged, !valid);
+    assert.equal(r.starts, valid ? 1 : 0);
+    assert.equal(r.results.at(-1)?.status, valid ? 'ok' : 'not-executed');
+    if (valid) assert.match(r.output, /BENCH_VERIFIED/);
+  }
 });

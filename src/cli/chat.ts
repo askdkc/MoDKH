@@ -855,7 +855,8 @@ export async function runChat(opts: ChatOptions): Promise<void> {
           return { state, system: systemFor(skills, true) };
         },
         followupSignal: () => followupWake.signal,
-        guardedEditCheck: process.env.MODKH_EXPERIMENT_GUARDED_EDIT_CHECK === '1',
+        guardedEditCheck: process.env.MODKH_EXPERIMENT_GUARDED_EDIT_CHECK === '1'
+          || (process.env.MODKH_EXPERIMENT_GUARDED_EDIT_CHECK === undefined && !lisp && !formalPlan && !workspaceCheck && !direct),
         requireVisibleAnswer: !lisp && !workspaceCheck && !direct,
         ...(!lisp && !formalPlan && !workspaceCheck && !direct ? {
           recoverOutputLimit: () => ({ instruction: 'Your reply reached the output limit. Continue with one small outstanding action or a concise final answer. Use recorded results. Do not repeat completed or denied operations.' }),

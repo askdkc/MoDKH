@@ -85,31 +85,73 @@ export const createFileTool: Tool = {
   },
 };
 
-// ---------------------------------------------------------------------------
-// edit_file: 一致1回の置換。見つからない・複数あるはどちらも拒否。
-// 承認ゲートに差分を見せ、承認されて初めて書き込む。
-// ---------------------------------------------------------------------------
+const MAX_ADDITIONAL_EDITS = 31;
+const replacementFields = {
+  old_string: { type: 'string', minLength: 1, description: '置き換える対象(一意に一致すること)' },
+  new_string: { type: 'string', description: '置き換え後の文字列' },
+};
+
+function replacement(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+      || Object.keys(value).some(key => !Object.hasOwn(replacementFields, key))) {
+    throw new ToolError('INVALID_ARGS', '各置換には old_string と new_string だけを指定する');
+  }
+  const row = value as Record<string, unknown>;
+  const before = requireString(row.old_string, 'old_string');
+  const after = requireString(row.new_string, 'new_string');
+  if (!before) throw new ToolError('INVALID_ARGS', 'old_string は空にできない');
+  return { before, after };
+}
+
+// All offsets refer to the same original. A replacement can never match text
+// inserted by a sibling, and a failed precondition cannot leave a partial edit.
+function applyReplacements(old: string, edits: ReturnType<typeof replacement>[]): string {
+  const spans = edits.map(({ before, after }, index) => {
+    const start = old.indexOf(before);
+    const label = edits.length > 1 ? `置換${index + 1}: ` : '';
+    if (start < 0) throw new ToolError('MATCH_MISSING', label + 'old_string が見つからない');
+    const other = old.indexOf(before, start + 1);
+    if (other >= 0) {
+      const line = (at: number) => old.slice(0, at).split('\n').length;
+      throw new ToolError('MATCH_AMBIGUOUS', label + `old_string が複数箇所で一致する（${line(start)}行目、${line(other)}行目など）。前後の行を含めて一意にしてください`);
+    }
+    return { start, end: start + before.length, after };
+  }).sort((a, b) => a.start - b.start);
+  const parts: string[] = [];
+  let offset = 0;
+  for (const span of spans) {
+    if (span.start < offset) throw new ToolError('INVALID_ARGS', '置換範囲が重複している');
+    parts.push(old.slice(offset, span.start), span.after);
+    offset = span.end;
+  }
+  parts.push(old.slice(offset));
+  return parts.join('');
+}
 
 export const editFileTool: Tool = {
   name: 'edit_file',
   description:
-    'old_string と一致する部分を new_string で置き換える。一致は1回だけ(0回・複数回は失敗)。差分を見せて承認後に書き込む。',
+    'old_string と一致する部分を new_string で置き換える。一致は1回だけ(0回・複数回は失敗)。同じファイルの関連する変更は additional_edits でまとめ、全件の差分を承認後に一度で書き込む。',
   parameters: {
     type: 'object',
     properties: {
       path: { type: 'string', description: '編集するファイル(ルート相対)' },
-      old_string: { type: 'string', description: '置き換える対象(一意に一致すること)' },
-      new_string: { type: 'string', description: '置き換え後の文字列' },
+      ...replacementFields,
+      additional_edits: {
+        type: 'array', maxItems: MAX_ADDITIONAL_EDITS,
+        description: '同じ編集前の原文に対する追加の置換。各範囲は一意で重複不可。1件でも失敗すれば全件中止。',
+        items: { type: 'object', properties: replacementFields, required: ['old_string', 'new_string'], additionalProperties: false },
+      },
     },
     required: ['path', 'old_string', 'new_string'],
   },
   async execute(args, ctx) {
     const rel = requireString(args.path, 'path');
-    const before = requireString(args.old_string, 'old_string');
-    const after = requireString(args.new_string, 'new_string');
-    if (before.length === 0) {
-      throw new ToolError('INVALID_ARGS', 'old_string は空にできない');
+    const extra = args.additional_edits === undefined ? [] : args.additional_edits;
+    if (!Array.isArray(extra) || extra.length > MAX_ADDITIONAL_EDITS) {
+      throw new ToolError('INVALID_ARGS', `additional_edits は最大${MAX_ADDITIONAL_EDITS}件の配列で指定する`);
     }
+    const edits = [replacement({ old_string: args.old_string, new_string: args.new_string }), ...Array.from(extra, replacement)];
     const abs = resolveInRoot(ctx.root, rel);
     const approvedTarget = assertRealInRoot(ctx.root, abs);
     let old: string;
@@ -118,12 +160,7 @@ export const editFileTool: Tool = {
     } catch {
       throw new ToolError('NOT_FOUND', `読めないファイル: ${rel}`);
     }
-    const at = old.indexOf(before);
-    if (at < 0) throw new ToolError('MATCH_MISSING', 'old_string が見つからない');
-    if (old.indexOf(before, at + 1) >= 0) {
-      throw new ToolError('MATCH_AMBIGUOUS', 'old_string が複数箇所で一致する(一意にする)');
-    }
-    const updated = old.slice(0, at) + after + old.slice(at + before.length);
+    const updated = applyReplacements(old, edits);
     return replaceFileContents(rel, old, updated, ctx, approvedTarget);
   },
 };

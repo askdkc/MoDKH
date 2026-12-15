@@ -13,6 +13,9 @@ test('repeated lines round-trip exactly, including CRLF, Unicode, blank lines an
     assert.equal(decode(result), text);
     assert.ok(Buffer.byteLength(result) <= Buffer.byteLength(text));
   }
+  const mixed = 'first\nsecond\n' + '🙂\r\n'.repeat(500) + 'middle\n' + 'x\n'.repeat(500) + 'x';
+  assert.equal(decode(compactRepeatedLines(mixed)), mixed);
+  assert.ok(Buffer.byteLength(compactRepeatedLines(mixed)) < 512);
   const text = 'Repeated log line\n'.repeat(5000) + 'LAST_ERROR';
   assert.ok(Buffer.byteLength(compactRepeatedLines(text)) < Buffer.byteLength(text) / 100);
 });

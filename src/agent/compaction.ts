@@ -7,7 +7,7 @@
  */
 import { projectReadHistory } from './read-history.ts';
 import { streamWithReasoningGuard } from '../model/reasoning-loop.ts';
-import { clip, projectToolImages, toolContext } from '../model/context.ts';
+import { clip, projectToolImages, toolContextBytes } from '../model/context.ts';
 export { clip } from '../model/context.ts';
 import type { AgentMessage, Model, TokenUsage, ToolSpec } from './types.ts';
 import { isUserRequest } from './types.ts';
@@ -380,8 +380,7 @@ export function estimateRequestBytes(messages: AgentMessage[]): number {
       for (const call of message.toolCalls ?? []) total += Buffer.byteLength(JSON.stringify(call.args ?? {}));
     }
   }
-  for (const body of toolContext(projected).values()) total += Buffer.byteLength(body);
-  return total;
+  return total + toolContextBytes(projected);
 }
 
 /** Approximate a local chat template when the endpoint has no preflight tokenizer. */
