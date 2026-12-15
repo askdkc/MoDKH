@@ -79,6 +79,8 @@ export interface AgentLoopOptions {
   checkpoint?(): void;
   /** Follow-ups are consumed only between complete assistant/tool exchanges. */
   takeFollowups?(): (string | Extract<AgentMessage, { role: 'user' }>)[];
+  /** Rebuild the model view after journaling a correction, without restarting tools or approvals. */
+  resetOnFollowup?(user: Extract<AgentMessage, { role: 'user' }>): { state: CompactionState; system: string } | undefined;
   /** Aborted when a follow-up is queued. Only interrupts an idle wait, never a child. */
   followupSignal?(): AbortSignal;
   /** Trusted host workflow may require more work before this response can close. */
@@ -228,12 +230,12 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
   const skills = opts.skills === false || opts.skills === 'preassembled' ? undefined : (opts.skillContext ?? prepareSkillContext(task?.content ?? '', opts.root));
   if (skills) opts.hooks?.onSkillContext?.(skills);
   const guidance = modelInstructions(opts.model.id) + (skills?.text ?? '');
-  const system = guidance ? (opts.system ?? '') + guidance : opts.system;
+  let system = guidance ? (opts.system ?? '') + guidance : opts.system;
   let japanese = opts.skills !== false && task && needsJapaneseGuidance(task.content) ? japaneseSkillSection() : '';
   const withLanguage = (base: string | undefined) => japanese && !base?.includes(japanese) ? (base ?? '') + japanese : base;
   // The provider sees the projection; the transcript keeps the full text for audit and replay safety.
   let compaction = opts.compaction;
-  const taskStart = task ? messages.indexOf(task) : messages.length;
+  let taskStart = task ? messages.indexOf(task) : messages.length;
   const workProgress = () => {
     const state = compaction?.workFrom === taskStart ? compaction : undefined;
     return collectWorkProgress(messages, taskStart, state?.review, state?.revision);
@@ -298,6 +300,12 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
     for (const message of followups) {
       const user = typeof message === 'string' ? { role: 'user' as const, content: message } : message;
       append(user);
+      const reset = opts.resetOnFollowup?.(user);
+      if (reset) {
+        compaction = reset.state;
+        taskStart = messages.length - 1;
+        system = reset.system + modelInstructions(opts.model.id);
+      }
       if (!japanese && opts.skills !== false && isUserRequest(user) && needsJapaneseGuidance(user.content)) japanese = japaneseSkillSection();
     }
     if (followups.length) {

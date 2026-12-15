@@ -32,6 +32,7 @@ import { ToolRegistry, defaultToolsWithJobs } from '../tools/registry.ts';
 import { BrowseTabs, watchBrowseActivity } from '../tools/browse.ts';
 import { JobRegistry } from '../tools/jobs.ts';
 import { runAgentLoop } from '../agent/loop.ts';
+import { repairRequestText, repairReset, REPAIR_RESET_INSTRUCTION } from '../agent/repair-reset.ts';
 import { prepareSkillContext, mergeSkillContext, removeSkillSection, type SkillContext } from '../agent/skills.ts';
 import { isLocalModelProvider } from '../model/providers.ts';
 import { parseModelRef, providerKeyEnv, modelBaseUrl as modelBaseUrlFor } from '../model/factory.ts';
@@ -478,7 +479,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
   };
   const runTurn = async (submission: string | { workFrom: number } | null, activeModel: Model | null, direct?: DelegationRequest, images: ImageAttachment[] = [], documentText?: string, pdfs: PdfAttachment[] = [], enno = false): Promise<void> => {
     const toolStart = toolDisplay.size;
-    const turnStart = typeof submission === 'string' ? session.messages.length
+    let turnStart = typeof submission === 'string' ? session.messages.length
       : submission?.workFrom ?? session.compaction!.continueFrom!;
     const original = session.messages[turnStart];
     const input = typeof submission === 'string' ? submission : original?.role === 'user' ? original.content : '';
@@ -576,8 +577,20 @@ export async function runChat(opts: ChatOptions): Promise<void> {
         try { workspaceCheck = workspaceVerification(workspaceCheckConfig, cwd, approval, ac.signal, verificationIsolation); }
         catch { throw new Error('workspaceVerification: 開始時の検証入力を読み取れません'); }
       }
+      const resetIfRepeated = () => {
+        if (direct || enno) return;
+        const state = repairReset(session.messages);
+        if (!state) return;
+        session.recordCompaction(state, 0);
+        sessionSkills = undefined;
+        lastContextTokens = undefined;
+        failedCompaction = undefined;
+        ui.write('(執着リセット。同じ箇所への指摘が続いたため、過去の回答を外して要件から見直します。履歴は保存されています)\n');
+        return state;
+      };
+      const reset = typeof submission === 'string' && resetIfRepeated();
       let memoryText: string | null = null;
-      if (config.memory.enabled && !direct && input.trim()) {
+      if (config.memory.enabled && !direct && !reset && input.trim()) {
         const started = Date.now();
         memoryText = await memory.recall(input, undefined, AbortSignal.any([ac.signal, AbortSignal.timeout(1500)]));
         auditMemory({ stage: memoryText === null ? 'unavailable' : 'retrieved',
@@ -667,7 +680,8 @@ export async function runChat(opts: ChatOptions): Promise<void> {
           ui.write(toolDisplay.result(r, ui.interactive));
         },
       };
-      const turnSkills = !direct && !lisp?.headInstruction ? prepareSkillContext(input, cwd, pstackEnabled ? { include: ['pstack'] } : {}) : undefined;
+      const skillsFor = (text: string) => !direct && !lisp?.headInstruction ? prepareSkillContext(text, cwd, pstackEnabled ? { include: ['pstack'] } : {}) : undefined;
+      const turnSkills = skillsFor(input);
       const formalPlan = !direct && (enno || pstackEnabled || turnSkills?.selected.includes('pstack'))
         ? pstackFormalChecks(cwd, args['lean-contract'], enno ? ennoInputs : boundInputs) : undefined;
       const countTool = () => ui.setTurnToolCount?.(++turnToolCount);
@@ -680,7 +694,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
       const continueInChat = !directOutcome || (directOutcome.outcome === 'complete' && followups.length > 0 && !ac.signal.aborted);
       if (turnSkills && !lisp) sessionSkills = mergeSkillContext(sessionSkills, turnSkills);
       const guidance = lisp ? turnSkills : sessionSkills;
-      const system = headSystem + (guidance?.text ?? '') + (formalPlan
+      const systemFor = (skills: SkillContext | undefined, fresh: boolean) => headSystem + (skills?.text ?? '') + (fresh ? REPAIR_RESET_INSTRUCTION : '') + (formalPlan
         ? '\npstack: 状態遷移・並行処理の不変条件や定理について形式検証が必要と判断したら、対象に沿ったモデル JSON と Lean 証明元を用意し、require_formal_checks で両方のパスを指定する。ホストが完了前に前鬼と後鬼を順に呼ぶ。単純な変更、説明のみの依頼、形式検証を除外した依頼には使わない。' : '');
       if (continueInChat && !lisp && guidance && !ac.signal.aborted) {
         if (guidance.selected.length) ui.write(`(参考手順: ${guidance.selected.join(', ')} / ${guidance.bytes} bytes)\n`);
@@ -688,7 +702,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
       }
       // Freeze the prefix for model summaries. The local checkpoint can close a longer tool turn.
       const canAutoCompact = continueInChat && activeModel && configuredAutoBytes !== 0 && !/^(fixed|hermes)\//.test(activeModel.id);
-      const plan = canAutoCompact ? planCompaction(session.messages, keepTurns, session.compaction) : null;
+      let plan = canAutoCompact ? planCompaction(session.messages, keepTurns, session.compaction) : null;
       let attemptedCompaction = false;
       const reportRequested = () => requestsSavedReport(session.messages, turnStart);
       let reportAt: number | undefined;
@@ -750,7 +764,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
         registry,
         subagents,
         root: cwd,
-        system,
+        system: systemFor(guidance, Boolean(reset)),
         ...(transientContext ? { transientContext } : {}),
         ...(ciContext ? { taskContext: ciContext } : {}),
         signal: ac.signal,
@@ -827,6 +841,19 @@ export async function runChat(opts: ChatOptions): Promise<void> {
           return next;
         } } : {}),
         takeFollowups,
+        resetOnFollowup: user => {
+          const state = resetIfRepeated();
+          if (!state) return;
+          turnStart = session.messages.length - 1;
+          plan = null;
+          reportAt = undefined;
+          usedTools = false;
+          memoryText = null;
+          activeUserRequest = repairRequestText(user.content);
+          const skills = skillsFor(activeUserRequest);
+          if (!lisp) sessionSkills = skills;
+          return { state, system: systemFor(skills, true) };
+        },
         followupSignal: () => followupWake.signal,
         guardedEditCheck: process.env.MODKH_EXPERIMENT_GUARDED_EDIT_CHECK === '1',
         requireVisibleAnswer: !lisp && !workspaceCheck && !direct,

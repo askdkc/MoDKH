@@ -450,3 +450,66 @@ test('reading an old completed job cannot certify a later revision', () => {
     assert.equal(readyToReport(progress, review, messages.length - 2), false, 'reread is not a later execution');
   }
 });
+
+for (const followup of [false, true]) test('執着リセットで古い要約を外し、再開後も戻さない' + (followup ? '（応答中の指摘）' : '（通常入力）'), async t => {
+  const { root, store } = workspace(t, '');
+  const session = store.create(root, modelId);
+  const goal = '幅320pxで全体を表示して。APIは維持。';
+  const first = '検索欄のはみ出しを直して';
+  const second = '検索欄のはみ出しがまだ直ってない @notes.txt';
+  fs.mkdirSync(path.join(root, '.modkh'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.modkh/skills.json'), JSON.stringify([
+    { name: 'legacy', description: 'fixture', keywords: ['はみ出しを', 'attachment-keyword'], path: '.modkh/legacy.md' },
+  ]));
+  fs.writeFileSync(path.join(root, '.modkh/legacy.md'), 'OLD_SKILL');
+  fs.writeFileSync(path.join(root, 'notes.txt'), 'attachment-keyword');
+  session.append({ role: 'user', content: goal });
+  session.append({ role: 'assistant', content: 'OLD_PLAN' });
+  if (!followup) {
+    session.append({ role: 'user', content: first });
+    session.append({ role: 'assistant', content: 'OLD_FIX' });
+  }
+  session.recordCompaction({ from: session.messages.length, summary: 'OLD_SUMMARY' }, 0);
+  session.setStatus('complete');
+  let submit: ((text: string) => string | null) | undefined;
+  const requests: string[] = [];
+  const model: Model = { id: modelId, async *stream(request) {
+    requests.push(JSON.stringify(request));
+    if (followup && requests.length === 1) {
+      assert.equal(submit?.(second), null);
+      yield { type: 'text-delta', text: 'OLD_FIX' };
+    } else if (request.messages.at(-1)?.role === 'user' && request.system?.includes('執着リセット')) {
+      yield { type: 'tool-call', call: { id: 'fresh-read', name: 'list_files', args: { path: '.' } } };
+      yield { type: 'finish', stopReason: 'tool-calls' };
+      return;
+    } else yield { type: 'text-delta', text: 'NEW_RESULT' };
+    yield { type: 'finish', stopReason: 'stop' };
+  } };
+  const input = [followup ? first : second, '/exit'];
+  let output = '';
+  await runChat({ args: { model: modelId, cwd: root, resume: session.id }, modelFactory: () => model, terminal: {
+    interactive: followup, next: async () => input.shift() ?? null, write(text) { output += text; }, unread() {},
+    beginFollowups(send) { submit = text => send(text, []); return () => { submit = undefined; }; },
+    ask: async () => null, confirm: async () => 'y', choose: async () => null, showPage: async () => {},
+    setModel() {}, close() {},
+  } });
+  if (followup) {
+    const before = requests.shift()!;
+    assert.match(before, /OLD_SUMMARY/);
+    assert.match(before, /OLD_SKILL/);
+  }
+  assert.equal(requests.length, 2, output);
+  for (const request of requests) {
+    assert.match(request, /執着リセット/);
+    assert.match(request, /attachment-keyword/);
+    assert.doesNotMatch(request, /OLD_/);
+    for (const instruction of [goal, first, second]) assert.ok(request.includes(instruction));
+  }
+  assert.match(requests[1], /fresh-read/);
+  assert.equal(output.match(/執着リセット/g)?.length, 1);
+  assert.match(JSON.stringify(store.load(session.id).messages), /OLD_PLAN.*OLD_FIX.*NEW_RESULT/);
+  await chat(root, model, '確認結果を教えて', session.id);
+  assert.equal(requests.length, 3);
+  assert.match(requests[2], /NEW_RESULT/);
+  assert.doesNotMatch(requests[2], /OLD_|執着リセット/);
+});

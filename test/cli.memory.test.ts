@@ -130,3 +130,20 @@ for (const mode of ['error', 'hang']) {
     assert.equal(memory.filter((event) => event.stage === 'supplied').length, 0);
   });
 }
+
+test('執着リセットは同じ箇所への2回目の指摘で過去の応答と参考記憶を外す', async () => {
+  const goal = '設定画面を作って。既存のショートカットは残して。';
+  const first = '保存ボタンの位置を直して';
+  const second = '保存ボタンの位置がまだずれている';
+  const { stdout, requests, events, calls } = await chatWithMemory('ok', [goal, first, second]);
+  assert.equal(requests.length, 3);
+  assert.match(JSON.stringify(requests[1]), /主作業の応答です/);
+  const reset = requests[2].messages;
+  assert.doesNotMatch(JSON.stringify(reset), /主作業の応答です|REFERENCE_FOR_/);
+  assert.match(reset.find(m => m.role === 'system')!.content, /執着リセット/);
+  assert.ok(reset.some(m => m.role === 'user' && m.content.includes(goal) && m.content.includes(first)));
+  assert.equal(reset.at(-1)?.content, second);
+  assert.deepEqual(calls.filter(c => c.name === 'memory_recall').map(c => c.args?.query), [goal, first]);
+  assert.equal(stdout.match(/執着リセット/g)?.length, 1);
+  assert.equal(events.filter(e => e.message?.role === 'assistant').length, 3);
+});
