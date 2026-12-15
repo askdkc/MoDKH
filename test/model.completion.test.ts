@@ -58,6 +58,24 @@ for (const finish of [null, 'length', 'tool_calls']) {
   });
 }
 
+test('only a missing SDK finish reason signals stream loss, not provider or parse errors', async t => {
+  const chunk = (finish_reason: string | null) => JSON.stringify({ id: 'c', model: 'test', created: 1,
+    choices: [{ index: 0, delta: { content: 'partial' }, finish_reason }] });
+  const model = resolveModel({ provider: 'opencode-go', model: 'test', apiKey: 'fixture' });
+  let frame = '';
+  t.mock.method(globalThis, 'fetch', async () => new Response('data: ' + frame + '\n\n',
+    { headers: { 'content-type': 'text/event-stream' } }));
+  for (const payload of [chunk(null), '[DONE]', chunk('error'), chunk('content_filter'), '{bad json',
+    JSON.stringify({ error: { message: 'Response stream ended without a finish reason.', type: 'api_error' } })]) {
+    frame = payload;
+    const finish = (await collectEvents(model.stream({ messages: [{ role: 'user', content: 'test' }], tools: [] },
+      new AbortController().signal))).at(-1);
+    assert.ok(finish?.type === 'finish' && finish.stopReason === 'error');
+    assert.equal(!!finish.connectionLost, payload === chunk(null), payload);
+    if (finish.connectionLost) assert.match(finish.errorMessage ?? '', /終了理由/);
+  }
+});
+
 test('Responses reports progress while the next tool call is still incomplete', async () => {
   const events = [
     { type: 'response.created' },

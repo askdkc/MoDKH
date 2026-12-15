@@ -6,6 +6,7 @@ import { requestSummary } from '../src/agent/compaction.ts';
 import { savedText } from '../src/agent/saved-results.ts';
 import type { AgentMessage, ModelEvent, ModelRequest } from '../src/agent/types.ts';
 import { AiSdkModel } from '../src/model/ai-sdk.ts';
+import { resolveModel } from '../src/model/factory.ts';
 import { FixedModel, type FixedStep } from '../src/model/fixed.ts';
 import { ToolRegistry } from '../src/tools/registry.ts';
 
@@ -58,6 +59,39 @@ test('a looping SSE is aborted upstream and recovery gets a new instruction with
   assert.notEqual(requests[0].body, requests[1].body);
   assert.doesNotMatch(requests[1].body + JSON.stringify(journal), /repeat-me/);
   assert.equal(journal.at(-1)?.role, 'assistant');
+});
+
+test('OpenCode Go reasoning EOF retries only the interrupted step and protects the completed effect', async t => {
+  const requests: string[] = [];
+  const call = (id: string) => ({ tool_calls: [{ index: 0, id, type: 'function',
+    function: { name: 'increment', arguments: '{}' } }] });
+  const replies = [
+    [call('old'), 'tool_calls'],
+    [{ reasoning_content: 'PRIVATE_INTERRUPTED' }, null],
+    [call('new'), 'tool_calls'],
+    [{ content: 'done' }, 'stop'],
+  ] as const;
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    const [delta, finish_reason] = replies[requests.length];
+    requests.push(String(init.body));
+    const chunk = { id: 'c', object: 'chat.completion.chunk', created: 1, model: 'deepseek-v4.1-flash',
+      choices: [{ index: 0, delta, finish_reason }] };
+    return new Response('data: ' + JSON.stringify(chunk) + '\n\n' + (finish_reason ? 'data: [DONE]\n\n' : ''),
+      { headers: { 'content-type': 'text/event-stream' } });
+  });
+  const model = resolveModel({ provider: 'opencode-go', model: 'deepseek-v4.1-flash', apiKey: 'fixture' });
+  const { opts, journal, count } = setup();
+  const delays: number[] = [];
+  const result = await runAgentLoop(journal, { ...opts, model, maxTurns: 3, hooks: {
+    onReconnect: delay => delays.push(delay),
+  } });
+  assert.deepEqual(result, { outcome: 'complete' });
+  assert.deepEqual(delays, [1000]);
+  assert.equal(requests.length, 4);
+  assert.equal(requests[1], requests[2]);
+  assert.doesNotMatch(requests.join('') + JSON.stringify(journal), /PRIVATE_INTERRUPTED/);
+  assert.equal(count(), 1);
+  assert.deepEqual(journal.at(-1), { role: 'assistant', content: 'done' });
 });
 
 test('recovery preserves completed work and skips an identical effect with a new call ID', async () => {

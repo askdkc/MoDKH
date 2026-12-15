@@ -368,6 +368,8 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
         ...(opts.reasoning ? { reasoning: opts.reasoning } : {}),
       };
       for await (const ev of streamWithReconnect(opts.model, request, opts.signal, (delayMs, attempt, status) => {
+        // A replacement response can repeat an already completed effect under a new call ID.
+        recoveringAnswer = true;
         text = '';
         receivedReasoning = false;
         toolInputStarted = false;

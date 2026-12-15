@@ -13,7 +13,7 @@ import type { AddressInfo } from 'node:net';
 
 const entry = process.env.MODKH_TEST_ENTRY ?? new URL('../src/index.ts', import.meta.url).pathname;
 
-async function trial(record: boolean, maxTurns: number, mode: 'normal' | 'broken' | 'replay' | 'crash' | 'lost-click' | 'denied' | 'job' | 'interrupt' | 'disconnect' | 'foreground-child' | 'background-child' = 'normal',
+async function trial(record: boolean, maxTurns: number, mode: 'normal' | 'broken' | 'replay' | 'crash' | 'lost-click' | 'denied' | 'job' | 'interrupt' | 'disconnect' | 'reasoning-disconnect' | 'foreground-child' | 'background-child' = 'normal',
   provider = 'compatible', route: 'direct' | 'saved' | 'resume' | 'connect' | 'https-connect' = 'direct') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-tool-record-'));
   const project = path.join(root, 'project');
@@ -24,7 +24,8 @@ async function trial(record: boolean, maxTurns: number, mode: 'normal' | 'broken
   const lostClick = mode === 'lost-click';
   const childProbe = mode === 'foreground-child' || mode === 'background-child';
   const background = mode === 'job' || mode === 'background-child';
-  const replay = childProbe || ['replay', 'lost-click', 'denied', 'job', 'interrupt', 'disconnect'].includes(mode);
+  const disconnect = mode === 'disconnect' || mode === 'reasoning-disconnect';
+  const replay = childProbe || disconnect || ['replay', 'lost-click', 'denied', 'job', 'interrupt'].includes(mode);
   if (childProbe) {
     // Model a nested tool recorder that emits a final receipt if it inherits a transport.
     fs.writeFileSync(path.join(project, 'child.cjs'), `const fs = require('node:fs');
@@ -54,8 +55,9 @@ fs.appendFileSync('marker', 'x');
     const chunk = { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture',
       choices: [{ index: 0, delta, finish_reason: toolRequested ? 'tool_calls' : 'stop' }] };
     res.writeHead(200, { 'content-type': 'text/event-stream' });
-    if (mode === 'disconnect' && posts === 1) {
-      const partial = { ...chunk, choices: [{ index: 0, delta, finish_reason: null }] };
+    if (disconnect && posts === (mode === 'disconnect' ? 1 : 2)) {
+      const interrupted = mode === 'disconnect' ? delta : { reasoning_content: 'INTERRUPTED_REASONING' };
+      const partial = { ...chunk, choices: [{ index: 0, delta: interrupted, finish_reason: null }] };
       res.write('data: ' + JSON.stringify(partial) + '\n\n');
       setTimeout(() => res.destroy(), 75);
       return;
@@ -169,7 +171,7 @@ fs.appendFileSync('marker', 'x');
       assert.equal(receipts[0].callId, 'fixture-call');
       if (!lostClick) assert.equal(receipts[0].status, mode === 'denied' ? 'error' : 'ok');
       // The truncated upstream exchange has network evidence, but no complete model response.
-      const exchanges = mode === 'disconnect' ? posts - 1 : posts;
+      const exchanges = disconnect ? posts - 1 : posts;
       assert.equal(events.filter(e => e.type === 'model.request').length, exchanges);
       assert.equal(events.filter(e => e.type === 'model.response').length, exchanges);
     }
@@ -239,6 +241,11 @@ test('real AgenticReplay merges the receipt with proxy evidence and records it w
 });
 
 test('real AgenticReplay records interruptions, retries, denials and background jobs', { skip: !realReplay }, async () => {
+  const recovered = await trial(false, 2, 'reasoning-disconnect', 'compatible', 'https-connect');
+  assert.deepEqual(recovered.behavior, { posts: 3, approvals: 1, marker: 'x', done: true }, recovered.output);
+  assert.match(recovered.output, /INTERRUPTED_REASONING/);
+  assert.match(recovered.output, /再接続を待機中/);
+  assert.ok(recovered.events.some(e => e.type === 'net.response' && e.attrs?.response_complete === false));
   for (const mode of ['denied', 'job', 'interrupt', 'disconnect'] as const) {
     const { events, behavior, output } = await trial(false, 1, mode);
     assert.equal(behavior.posts, mode === 'disconnect' ? 2 : 1);

@@ -1,6 +1,7 @@
 import { isConnectionLoss } from './reconnect.ts';
 import {
   APICallError,
+  InvalidResponseDataError,
   streamText,
   jsonSchema,
   tool,
@@ -152,7 +153,7 @@ export class AiSdkModel implements Model {
     const arm = () => { clearTimeout(timer); timer = setTimeout(() => { timedOut = true; deadline.abort(); }, this.timeoutMs); };
     arm();
     const requestSignal = AbortSignal.any([signal, deadline.signal]);
-    let activity: 'reasoning' | 'tool-input' | undefined;
+    let activity: 'reasoning' | 'tool-input' | 'text' | undefined;
     let usage: TokenUsage | undefined;
     let errorMessage: string | undefined;
     let connectionLost = false;
@@ -205,7 +206,7 @@ export class AiSdkModel implements Model {
           activity = 'tool-input';
           yield { type: 'activity', stage: activity, toolName: part.toolName };
         } else if (part.type === 'text-delta') {
-          activity = undefined;
+          activity = 'text';
           yield { type: 'text-delta', text: part.text };
         } else if (part.type === 'tool-call') {
           sawToolCall = true;
@@ -230,10 +231,20 @@ export class AiSdkModel implements Model {
           }
           if (part.finishReason === 'stop' || part.finishReason === 'tool-calls' || part.finishReason === 'length') {
             finishReason = part.finishReason;
-          } else if (!isContextLimitError(errorMessage)) {
+          } else if (!connectionLost && !isContextLimitError(errorMessage)) {
             errorMessage = `モデル応答は未完了: ${part.finishReason}`;
           }
         } else if (part.type === 'error') {
+          // A proxy can close HTTP 200 cleanly after an upstream disconnect. The
+          // compatible SDK reports this specific EOF before a generic error finish.
+          if (InvalidResponseDataError.isInstance(part.error)
+            && part.error.message === 'Response stream ended without a finish reason.') {
+            // start-step also fires for an empty [DONE] response. Only retry if
+            // there was an actual stream to interrupt.
+            connectionLost ||= activity !== undefined || sawToolCall;
+            errorMessage = '終了理由を受信する前にモデルの応答が途切れました。';
+            continue;
+          }
           connectionLost ||= isConnectionLoss(part.error);
           if (APICallError.isInstance(part.error)) retryStatus = part.error.statusCode;
           rejectedImageInput = rejectsImageInput(part.error);
