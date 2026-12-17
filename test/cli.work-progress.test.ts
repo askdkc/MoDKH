@@ -451,20 +451,25 @@ test('reading an old completed job cannot certify a later revision', () => {
   }
 });
 
-for (const followup of [false, true]) test('執着リセットで古い要約を外し、再開後も戻さない' + (followup ? '（応答中の指摘）' : '（通常入力）'), async t => {
+for (const followup of [false, true]) test('言い換えの執着リセットで古い要約を外し、中間制約を残す' + (followup ? '（応答中の指摘）' : '（通常入力）'), async t => {
   const { root, store } = workspace(t, '');
   const session = store.create(root, modelId);
   const goal = '幅320pxで全体を表示して。APIは維持。';
-  const first = '検索欄のはみ出しを直して';
-  const second = '検索欄のはみ出しがまだ直ってない @notes.txt';
+  const middle = ['目を確認', '画角は変えない', 'fpsを維持', '手の形状を維持', '輪郭の色を保持'];
+  const first = '髪の毛の形崩れを直して';
+  const second = '毛束の輪郭を修正して @notes.txt';
   fs.mkdirSync(path.join(root, '.modkh'), { recursive: true });
   fs.writeFileSync(path.join(root, '.modkh/skills.json'), JSON.stringify([
-    { name: 'legacy', description: 'fixture', keywords: ['はみ出しを', 'attachment-keyword'], path: '.modkh/legacy.md' },
+    { name: 'legacy', description: 'fixture', keywords: ['形崩れを', 'attachment-keyword'], path: '.modkh/legacy.md' },
   ]));
   fs.writeFileSync(path.join(root, '.modkh/legacy.md'), 'OLD_SKILL');
   fs.writeFileSync(path.join(root, 'notes.txt'), 'attachment-keyword');
   session.append({ role: 'user', content: goal });
   session.append({ role: 'assistant', content: 'OLD_PLAN' });
+  for (const content of middle) {
+    session.append({ role: 'user', content });
+    session.append({ role: 'assistant', content: 'OLD_REPLY' });
+  }
   if (!followup) {
     session.append({ role: 'user', content: first });
     session.append({ role: 'assistant', content: 'OLD_FIX' });
@@ -503,7 +508,7 @@ for (const followup of [false, true]) test('執着リセットで古い要約を
     assert.match(request, /執着リセット/);
     assert.match(request, /attachment-keyword/);
     assert.doesNotMatch(request, /OLD_/);
-    for (const instruction of [goal, first, second]) assert.ok(request.includes(instruction));
+    for (const instruction of [goal, ...middle, first, second]) assert.ok(request.includes(instruction));
   }
   assert.match(requests[1], /fresh-read/);
   assert.equal(output.match(/執着リセット/g)?.length, 1);
