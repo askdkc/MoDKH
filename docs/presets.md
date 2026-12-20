@@ -35,7 +35,7 @@ TypeScript・JavaScript・PHP・HTML・CSSの構文検索には、`micro-ts-synt
 
 ```sh
 modkh chat --lisp-config experiments/presets/formal.lisp --trust-lisp-sha256 REVIEWED_SHA256 \
-  --lean /path/to/lean \
+  --install-lean \
   --lean-contract Expected.lean --lean-theorem orders_cancel
 ```
 

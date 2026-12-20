@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { StringDecoder } from 'node:string_decoder';
+import { fileURLToPath } from 'node:url';
+import type { Readable } from 'node:stream';
 import { ToolError } from '../agent/types.ts';
 
 /** Keep both ends of oversized output: the head names what ran, the tail holds the failure. */
@@ -52,29 +53,29 @@ export class TextSink {
   }
   push(text: string): void {
     if (text.length === 0) return;
-    if (this.head.length < this.headBudget) {
-      const room = this.headBudget - this.head.length;
-      this.head += text.slice(0, room);
-    }
+    const room = this.headBudget - this.produced;
+    if (room > 0) this.head += text.slice(0, room).replace(/[\uD800-\uDBFF]$/, '');
     this.chunks.push(text);
     this.length += text.length;
     this.produced += text.length;
-    const tailBudget = this.budget - this.headBudget;
-    while (this.length > tailBudget && this.chunks.length > 1) {
-      const dropped = this.chunks.shift()!;
-      this.length -= dropped.length;
-      this.first += dropped.length;
+    // Keep the full budget until overflowing. Trim inside a chunk as needed.
+    while (this.length > this.budget) {
+      const chunk = this.chunks[0];
+      const rest = chunk.slice(this.length - this.budget).replace(/^[\uDC00-\uDFFF]/, '');
+      const dropped = chunk.length - rest.length;
+      this.first += dropped;
+      this.length -= dropped;
+      if (rest) this.chunks[0] = rest;
+      else this.chunks.shift();
     }
   }
   get retainedLength(): number { return this.length; }
-  /** Absolute offset of the first character still available to `read`. */
   get retainedFrom(): number { return this.first; }
-  /** The foreground view: head, an elision marker, then the retained tail. */
   text(): string {
-    const tail = this.chunks.join('').slice(-(this.budget - this.headBudget));
-    const shown = this.head.length + tail.length;
-    if (this.produced <= shown) return this.head + (this.produced > this.head.length ? tail.slice(this.head.length) : '');
-    return `${this.head}\n…(${this.produced - shown} 文字省略)…\n${tail}`;
+    const body = this.chunks.join('');
+    if (!this.first) return body;
+    const tail = body.slice(Math.max(0, body.length + this.head.length - this.budget)).replace(/^[\uDC00-\uDFFF]/, '');
+    return `${this.head}\n…(${this.produced - this.head.length - tail.length} 文字省略)…\n${tail}`;
   }
   /** Everything appended after absolute position `from` (background-job view). */
   read(from: number): { text: string; next: number; dropped: number } {
@@ -103,7 +104,16 @@ export interface ShellOptions {
   onTimeout?(process: ShellProcess): void;
 }
 
+interface TerminalReport {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  descendants: boolean;
+  interrupted: boolean;
+}
+
+export type ProcessScope = 'process-group' | 'process-tree' | 'cgroup-v2';
 export interface ShellResult {
+  processScope: ProcessScope;
   shell: ShellName;
   code: number | null;
   signal: NodeJS.Signals | null;
@@ -132,16 +142,16 @@ export class ShellProcess {
   private settle!: (result: ShellResult) => void;
   private fail!: (error: Error) => void;
   private settled = false;
-  private closed = false;
-  private code: number | null = null;
-  private exitSignal: NodeJS.Signals | null = null;
-  private stopReason: 'abort' | 'timeout' | 'descendants' | 'killed' | undefined;
-  private failure: string | undefined;
-  private escalation: ReturnType<typeof setTimeout> | undefined;
-  private cleanupDeadline: ReturnType<typeof setTimeout> | undefined;
-  private poll: ReturnType<typeof setInterval> | undefined;
-  private timer: ReturnType<typeof setTimeout> | undefined;
-  private readonly promoteOnTimeout: boolean;
+  private startReady!: () => void;
+  private readonly startup = new Promise<void>(resolve => { this.startReady = resolve; });
+  get started(): Promise<void> { return this.startup; }
+  private childPid?: number;
+  private scope?: ProcessScope;
+  private diagnostic = 'missing_report';
+  private stopReason?: 'abort' | 'timeout' | 'descendants' | 'killed';
+  private timer?: NodeJS.Timeout;
+  private cleanupDeadline?: NodeJS.Timeout;
+  private drain?: NodeJS.Timeout;
 
   constructor(command: string, cwd: string, opts: ShellOptions = {}) {
     requireString(command, 'command');
@@ -151,37 +161,54 @@ export class ShellProcess {
     this.out = new TextSink(Math.floor(maxOutput / 2));
     this.err = new TextSink(Math.max(1, Math.ceil(maxOutput / 2)));
     this.timeoutMs = opts.timeoutMs ?? 0;
-    this.promoteOnTimeout = opts.onTimeout !== undefined;
     const flags = opts.shell === 'bash' ? ['-eu', '-o', 'pipefail'] : name === 'bash' ? ['-o', 'pipefail'] : [];
-    this.child = spawn(file, [...flags, '-c', command], {
-      cwd,
-      ...(opts.env === undefined ? {} : { env: opts.env }),
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
+    const supervisor = fileURLToPath(new URL('../../scripts/command-supervisor.mjs', import.meta.url));
+    this.child = spawn(process.execPath, [supervisor, file, ...flags, '-c', command], {
+      cwd, env: opts.env, detached: true, stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
     });
     this.result = new Promise<ShellResult>((resolve, reject) => {
       this.settle = resolve;
       this.fail = reject;
     });
-    if (opts.executionRecord) {
-      const record = opts.executionRecord;
-      // spawn returns a PID only after the OS has created the child.
-      if (this.child.pid !== undefined) record.commandStarted();
-      void this.result.then(result => record.commandEnded(result.code), () => record.commandEnded(null));
-    }
-    this.child.stdout!.on('data', (data: Buffer) => this.out.push(decode(data)));
-    this.child.stderr!.on('data', (data: Buffer) => this.err.push(decode(data)));
-    this.child.on('error', (e) => { this.failure = `起動に失敗した: ${e.message}`; });
-    this.child.on('exit', () => {
-      // Background commands are not a supported ownership transfer.
-      if (this.groupExists()) this.stop('descendants');
+    const record = opts.executionRecord;
+    if (record) void this.result.then(result => record.commandEnded(result.code), () => record.commandEnded(null));
+    this.child.stdout!.setEncoding('utf8').on('data', (text: string) => this.out.push(text));
+    this.child.stderr!.setEncoding('utf8').on('data', (text: string) => this.err.push(text));
+    this.child.stdin!.on('error', () => {}); // EOF also requests cleanup.
+    const status = this.child.stdio[3] as Readable;
+    let buffer = '', invalid = false;
+    let terminal: TerminalReport | undefined;
+    status.on('error', () => { invalid = true; });
+    status.setEncoding('utf8').on('data', (chunk: string) => {
+      if (invalid || buffer.length + chunk.length > 2048) { invalid = true; return; }
+      buffer += chunk;
+      const frames = buffer.split('\n');
+      buffer = frames.pop()!;
+      for (const line of frames) {
+        try {
+          const frame = JSON.parse(line);
+          if (!this.childPid && Number.isSafeInteger(frame.started) && frame.started > 1
+            && ['cgroup-v2', 'process-tree', 'process-group'].includes(frame.scope)) {
+            this.childPid = frame.started;
+            this.scope = frame.scope;
+            record?.commandStarted(frame.scope);
+            this.startReady();
+          } else if (this.childPid && !terminal && frame.stopped === true && typeof frame.descendants === 'boolean' && typeof frame.interrupted === 'boolean'
+            && ((Number.isSafeInteger(frame.code) && frame.signal === null) || (frame.code === null && typeof frame.signal === 'string'))) {
+            terminal = frame;
+          } else {
+            invalid = true;
+            this.diagnostic = typeof frame.reason === 'string' && /^[a-z_]{1,40}$/.test(frame.reason) ? frame.reason : 'invalid_report';
+          }
+        } catch { invalid = true; }
+      }
     });
-    this.child.on('close', (exitCode, sig) => {
-      this.closed = true;
-      this.code = exitCode;
-      this.exitSignal = sig;
-      this.finish();
+    this.child.on('error', () => { invalid = true; });
+    this.child.once('exit', () => {
+      // A detached process may retain output pipes even after the supervisor exits.
+      this.drain = setTimeout(() => { this.diagnostic = 'output_drain_timeout'; this.finish(); }, 500);
     });
+    this.child.once('close', (code) => this.finish(!invalid && !buffer && code === 0 ? terminal : undefined));
     if (this.timeoutMs > 0) {
       this.timer = setTimeout(() => {
         if (opts.onTimeout) {
@@ -204,51 +231,36 @@ export class ShellProcess {
     void this.result.catch(() => {});
   }
 
-  get pid(): number | undefined { return this.child.pid; }
+  get pid(): number | undefined { return this.childPid; }
+  get processScope(): ProcessScope | undefined { return this.scope; }
   get isSettled(): boolean { return this.settled; }
-  get hasSettledResult(): boolean { return this.closed && !this.groupExists(); }
-  /** True once a stop was requested, so a failure can be reported as a kill. */
   get stoppedByKill(): boolean { return this.stopReason === 'killed'; }
 
-  private groupExists(): boolean {
-    if (this.child.pid === undefined) return false;
-    try {
-      process.kill(-this.child.pid, 0);
-      return true;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ESRCH') return false;
-      this.failure = `子処理の状態を確認できない: ${(e as Error).message}`;
-      return true;
-    }
-  }
-  private killGroup(sig: NodeJS.Signals): void {
-    if (this.child.pid === undefined) return;
-    try { process.kill(-this.child.pid, sig); }
-    catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'ESRCH') {
-        this.failure = `子処理を停止できない: ${(e as Error).message}`;
-      }
-    }
-  }
-  private finish(unconfirmed = false): void {
-    if (this.settled || (!unconfirmed && (!this.closed || this.groupExists()))) return;
+  private finish(terminal?: TerminalReport): void {
+    if (this.settled) return;
     this.settled = true;
+    this.startReady();
     clearTimeout(this.timer);
-    clearTimeout(this.escalation);
+    clearTimeout(this.drain);
     clearTimeout(this.cleanupDeadline);
-    clearInterval(this.poll);
+    if (!terminal || !this.scope) {
+      for (const stream of this.child.stdio) stream?.destroy();
+      this.child.unref();
+      this.fail(new ToolError('RESULT_UNKNOWN', '子処理の停止を確認できない。再実行しない。範囲: ' + (this.scope ?? '不明') + ' (' + this.diagnostic + ')'
+        + '\n' + this.out.text() + '\n' + this.err.text()));
+      return;
+    }
+    // The shell can exit before the owner closes while the supervisor is still checking descendants.
+    if (!terminal.interrupted && !terminal.descendants && this.stopReason === 'killed') this.stopReason = undefined;
+    if (terminal.descendants) this.stopReason ??= 'descendants';
     const result: ShellResult = {
-      shell: this.shell, code: this.code, signal: this.exitSignal,
+      processScope: this.scope, shell: this.shell, code: terminal.code, signal: terminal.signal,
       stdout: this.out.text(), stderr: this.err.text(),
-      truncated: this.out.produced > this.out.retainedLength || this.err.produced > this.err.retainedLength,
+      truncated: this.out.retainedFrom > 0 || this.err.retainedFrom > 0,
       timedOut: this.stopReason === 'timeout',
       durationMs: Date.now() - this.startedAt,
     };
-    if (unconfirmed) {
-      this.child.stdout?.destroy();
-      this.child.stderr?.destroy();
-      this.fail(new ToolError('RESULT_UNKNOWN', `子処理の停止を確認できない。再実行しない。${this.failure ?? ''}\n${describeShellResult(result)}`));
-    } else if (this.stopReason) {
+    if (this.stopReason) {
       const reason = this.stopReason === 'timeout' ? `制限時間(${this.timeoutMs}ms)を超過した`
         : this.stopReason === 'descendants' ? 'shell終了後に残った子処理を停止した'
         : this.stopReason === 'killed' ? '停止を要求された' : 'コマンドを中断した';
@@ -257,10 +269,10 @@ export class ShellProcess {
       const code = this.stopReason === 'descendants' ? 'RUN_FAILED' : 'ABORTED';
       const guidance = this.stopReason === 'descendants'
         ? '。子処理の停止は確認済み。終了コードだけで成功と判断しない。出力と後片付けを確認し、必要な修正を行う。' : '';
-      this.fail(new ToolError(code, `${reason}(code=${this.code ?? '不明'} signal=${this.exitSignal ?? 'なし'})${guidance}\n${describeShellResult(result)}`));
-    } else if (this.failure !== undefined || this.exitSignal !== null) {
+      this.fail(new ToolError(code, `${reason}(code=${terminal.code ?? '不明'} signal=${terminal.signal ?? 'なし'})${guidance}\n${describeShellResult(result)}`));
+    } else if (terminal.signal !== null) {
       // A signalled shell is an infrastructure stop, not an ordinary failure code.
-      this.fail(new ToolError('RUN_FAILED', `${this.failure ?? `signal=${this.exitSignal ?? 'なし'}`}`));
+      this.fail(new ToolError('RUN_FAILED', `signal=${terminal.signal} [process scope: ${this.scope}]`));
     } else {
       this.settle(result);
     }
@@ -275,21 +287,16 @@ export class ShellProcess {
       return;
     }
     this.stopReason = reason;
-    this.killGroup('SIGTERM');
-    // Do not clear escalation merely because the shell closed its pipes.
-    this.escalation = setTimeout(() => { this.killGroup('SIGKILL'); this.finish(); }, 1000);
-    this.poll = setInterval(() => this.finish(), 20);
-    this.cleanupDeadline = setTimeout(() => this.finish(true), 3000);
+    clearTimeout(this.timer);
+    this.child.stdin?.end();
+    this.cleanupDeadline = setTimeout(() => this.finish(), 5000);
   }
-}
-
-function decode(data: Buffer): string {
-  return new StringDecoder('utf8').write(data);
 }
 
 /** Model-facing text: the exit code leads so the agent reads it before the body. */
 export function describeShellResult(result: ShellResult): string {
   const parts = [`[exit code: ${result.code ?? '不明'}]${result.signal ? ` [signal: ${result.signal}]` : ''}`];
+  parts.push(`[process scope: ${result.processScope}]`);
   if (result.stdout) parts.push(`--- stdout ---\n${result.stdout}`.trimEnd());
   if (result.stderr) parts.push(`--- stderr ---\n${result.stderr}`.trimEnd());
   if (!result.stdout && !result.stderr) parts.push('(出力なし)');

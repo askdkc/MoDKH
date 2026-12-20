@@ -28,11 +28,15 @@ test('a command that overruns its deadline keeps running and reports back throug
       const body = JSON.parse(raw);
       requests.push(body);
       const step = requests.length;
+      // job_output can wake on the first chunk before the process exits. Keep
+      // polling the same job with fresh call IDs until the final output arrives.
+      const last = body.messages.findLast((m: { role: string }) => m.role === 'tool');
+      const waiting = last?.content.includes('[status: running]') && !last.content.includes('LATE');
       const calls = step === 1
         // A 300ms deadline on a 2-second command.
         ? [{ id: 'fg', name: 'run_command', args: { command: 'sh slow.sh', timeoutMs: 300 } }]
-        : step === 2
-          ? [{ id: 'poll', name: 'job_output', args: { job_id: jobIdOf(body), wait: true, timeout_ms: 10000 } }]
+        : step === 2 || (waiting && step <= 5)
+          ? [{ id: 'poll-' + step, name: 'job_output', args: { job_id: jobIdOf(body), wait: true, timeout_ms: 10000 } }]
           : [];
       const delta = calls.length
         ? { tool_calls: calls.map((call, index) => ({ index, id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) } })) }

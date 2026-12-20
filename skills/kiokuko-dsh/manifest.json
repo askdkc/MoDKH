@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/askdkc/kiokuko-dsh",
-  "revision": "88dac41e9f92d4638a214825b40e6967499be961",
+  "revision": "89a2ef11312c26c2988f26f7b02de3a479e1be35",
   "skills": [
     {
       "name": "coding-ideal-routine-skill",
@@ -162,6 +162,14 @@
       "description": "Check workflow completeness before and after implementation when changes span setup, delivery, persisted state, or runtime handoffs.",
       "files": {
         "SKILL.md": "59d390859c5738dba60aac73159f7b3f8c40a8396be6532bbef35344894a5052"
+      }
+    },
+    {
+      "name": "kiokuko-pstack",
+      "directory": "kiokuko-pstack",
+      "description": "Apply the pstack defect review, repair and CI loop alongside the active coding Skills during implementation.",
+      "files": {
+        "SKILL.md": "432bd27ab72794daa6da817e6143d782f196a2ba06422d8c121517590ac807c5"
       }
     }
   ]

@@ -14,6 +14,7 @@ interface ToolRecord extends CandidateKey {
   state: ToolState;
   reason: Reason;
   jobId?: string;
+  processScope?: import('../tools/shell-process.ts').ProcessScope;
   receipt?: ResultRef;
   source?: ResultRef;
 }
@@ -73,6 +74,7 @@ export class CandidateRecord {
   private readonly recording: ToolRecording;
   private jobId?: string;
   private receipt?: ResultRef;
+  private processScope?: ToolRecord['processScope'];
   private commandSeen = false;
   private settled = false;
   constructor(recording: ToolRecording, key: CandidateKey) {
@@ -86,10 +88,11 @@ export class CandidateRecord {
   }
   emit(state: ToolState, reason: Reason, source?: ResultRef): void {
     try {
-      this.recording.write({ ...this.key, state, reason, ...(this.jobId && { jobId: this.jobId }), ...(this.receipt && { receipt: this.receipt }), ...(source && { source }) });
+      this.recording.write({ ...this.key, state, reason, ...(this.processScope && { processScope: this.processScope }), ...(this.jobId && { jobId: this.jobId }), ...(this.receipt && { receipt: this.receipt }), ...(source && { source }) });
     } catch { /* A custom observer has no authority over execution. */ }
   }
-  commandStarted(): void {
+  commandStarted(scope?: ToolRecord['processScope']): void {
+    this.processScope = scope;
     this.commandSeen = true;
     this.emit('unknown', 'command_started');
   }

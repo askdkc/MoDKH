@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { ToolError, type Tool, type ToolContext } from '../agent/types.ts';
 import { resolveInRoot, assertRealInRoot } from './guard.ts';
+import { publishEdit, readSnapshot, withParent } from './descriptor-file.ts';
 import { renderDiff } from './diff.ts';
 import { safeAnalysis } from './files.ts';
 
@@ -68,15 +69,16 @@ export const createFileTool: Tool = {
     } catch (e) {
       throw new ToolError('NOT_EXECUTED', `承認後の作成先を確認できないため書き込まない: ${(e as Error).message}`);
     }
-    const createdParent = fs.mkdirSync(path.dirname(abs), { recursive: true });
-    // ここからは親ディレクトリを作成済みかもしれない。予期しない失敗を未実行とは扱わない。
-    assertRealInRoot(ctx.root, abs);
-    try { fs.writeFileSync(abs, content, { encoding: 'utf8', flag: 'wx' }); }
-    catch (e) {
+    let createdParent = false;
+    try {
+      withParent(ctx.root, approvedTarget, true, (file, created) => {
+        createdParent = created;
+        if (creationTarget(ctx.root, abs) !== approvedTarget) throw new ToolError('NOT_EXECUTED', '作成先が変更された');
+        fs.writeFileSync(file, content, { encoding: 'utf8', flag: 'wx', flush: true });
+      });
+    } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-      if (createdParent !== undefined) {
-        throw new ToolError('CREATE_CONFLICT', '親ディレクトリは作成したが、競合したファイルには書き込んでいない');
-      }
+      if (createdParent) throw new ToolError('CREATE_CONFLICT', '親ディレクトリは作成したが、競合したファイルには書き込んでいない');
       throw new ToolError('NOT_EXECUTED', '同名ファイルが作成されたため書き込んでいない');
     }
     const notice = ctx.analyze ? await safeAnalysis(() => ctx.analyze!(abs, 'write')) : '';
@@ -154,20 +156,22 @@ export const editFileTool: Tool = {
     const edits = [replacement({ old_string: args.old_string, new_string: args.new_string }), ...Array.from(extra, replacement)];
     const abs = resolveInRoot(ctx.root, rel);
     const approvedTarget = assertRealInRoot(ctx.root, abs);
-    let old: string;
+    let snapshot: ReturnType<typeof readSnapshot>;
     try {
-      old = fs.readFileSync(abs, 'utf8');
+      snapshot = withParent(ctx.root, approvedTarget, false, file => readSnapshot(file));
     } catch {
       throw new ToolError('NOT_FOUND', `読めないファイル: ${rel}`);
     }
-    const updated = applyReplacements(old, edits);
-    return replaceFileContents(rel, old, updated, ctx, approvedTarget);
+    const updated = applyReplacements(snapshot.content, edits);
+    return replaceFileContents(rel, snapshot.content, updated, ctx, approvedTarget, snapshot);
   },
 };
 
 /** Apply a complete replacement with the same approval and stale-content checks as edit_file. */
 export async function replaceFileContents(rel: string, old: string, updated: string, ctx: ToolContext,
-  approvedTarget = assertRealInRoot(ctx.root, resolveInRoot(ctx.root, rel))) {
+  approvedTarget = assertRealInRoot(ctx.root, resolveInRoot(ctx.root, rel)),
+  snapshot = withParent(ctx.root, approvedTarget, false, file => readSnapshot(file))) {
+  if (snapshot.content !== old) throw new ToolError('NOT_EXECUTED', '編集前の内容が一致しません');
   const abs = resolveInRoot(ctx.root, rel);
   const diff = renderDiff(rel, old, updated);
   const ok = await ctx.approval.approve({
@@ -179,13 +183,17 @@ export async function replaceFileContents(rel: string, old: string, updated: str
   if (!ok) throw new ToolError('DENIED', `承認されなかったため書き込まない: ${rel}`);
   if (ctx.signal?.aborted) throw new ToolError('NOT_EXECUTED', '中断済みのため書き込まない');
   try {
-    if (assertRealInRoot(ctx.root, abs) !== approvedTarget || fs.readFileSync(abs, 'utf8') !== old) {
+    if (assertRealInRoot(ctx.root, abs) !== approvedTarget || !fs.existsSync(abs)) {
       throw new Error('承認待ちの間に対象が変更された');
     }
   } catch (e) {
     throw new ToolError('NOT_EXECUTED', `承認後の対象を確認できないため書き込まない: ${(e as Error).message}`);
   }
-  fs.writeFileSync(abs, updated, { encoding: 'utf8' });
+  withParent(ctx.root, approvedTarget, false, file => publishEdit(file, snapshot, updated, () => {
+    if (ctx.signal?.aborted || assertRealInRoot(ctx.root, abs) !== approvedTarget) {
+      throw new ToolError('NOT_EXECUTED', '対象の変更または中断を検出したため書き込まない');
+    }
+  }));
   const notice = ctx.analyze ? await safeAnalysis(() => ctx.analyze!(abs, 'write')) : '';
   return { status: 'ok' as const, fileDigest: createHash('sha256').update(updated).digest('hex'),
     output: `${rel} を編集した${notice ? `\n\n${notice}` : ''}` };

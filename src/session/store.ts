@@ -32,7 +32,7 @@ export interface SessionHeader {
 }
 
 export interface MemoryObservation {
-  stage: 'retrieved' | 'supplied' | 'unavailable' | 'capture';
+  stage: 'retrieved' | 'supplied' | 'omitted' | 'unavailable' | 'capture';
   content?: string;
   outcome?: string;
   elapsedMs?: number;
@@ -141,6 +141,7 @@ export class Session {
   messages: AgentMessage[] = [];
   status: SessionStatus = 'active';
   lastError?: string;
+  lastMemory?: MemoryObservation;
   /** 直近の圧縮状態。未圧縮なら undefined。原文の messages は常に全文。 */
   compaction?: CompactionState;
   reportTarget?: string | null;
@@ -154,6 +155,7 @@ export class Session {
   private file: string;
   modelBaseUrl?: string;
   private persistedCount = 0;
+  private journalIdentity?: { dev: bigint; ino: bigint };
   private version: 1 | 2 = 1;
   parentSessionId?: string;
   rootSessionId?: string;
@@ -181,6 +183,7 @@ export class Session {
       if (i === 0) {
         if (ev.type !== 'session') throw new Error(`ヘッダが先頭にない: ${id}`);
         if (ev.version !== undefined && ev.version !== 2) throw new Error('Unsupported session format');
+        if (ev.id !== id) throw new Error('セッションIDと履歴が一致しません: ' + id);
         header = ev;
         session.version = ev.version ?? 1;
         session.parentSessionId = ev.parentSessionId;
@@ -190,6 +193,7 @@ export class Session {
         session.createdAt = typeof ev.createdAt === 'string' ? ev.createdAt : '';
         return;
       }
+      if (ev.type === 'session') throw new Error('セッションヘッダが重複しています');
       if (ev.type === 'format') {
         if (ev.version !== 2) throw new Error('Unsupported session format');
         session.version = 2;
@@ -209,7 +213,7 @@ export class Session {
             && typeof ev.summary === 'string' && ev.summary.trim()) {
           const review = work && parseWorkReview(ev.review);
           const revision = work && parseWorkRevision(ev.revision, ev.workFrom!, ev.from);
-          session.compaction = { summary: ev.summary.slice(0, MAX_SUMMARY_CHARS), from: ev.from, ...(review && { review }), ...(revision && { revision }),
+          session.compaction = { summary: ev.summary.slice(0, MAX_SUMMARY_CHARS).replace(/[\uD800-\uDBFF]$/, ''), from: ev.from, ...(review && { review }), ...(revision && { revision }),
             ...(pending ? { continueFrom: ev.continueFrom } : {}), ...(work ? { workFrom: ev.workFrom } : {}) };
           session.reportDraft = undefined;
           session.reportTarget = undefined;
@@ -222,9 +226,11 @@ export class Session {
           && ev.from === session.messages.length && typeof ev.draft?.path === 'string' && typeof ev.draft.addition === 'string'
           && typeof ev.draft.after === 'string' && /^[a-f0-9]{64}$/.test(ev.draft.after)
           && (ev.draft.before === null || (typeof ev.draft.before === 'string' && /^[a-f0-9]{64}$/.test(ev.draft.before)))) session.reportDraft = ev.draft;
+      } else if (ev.type === 'memory' && ev.stage !== 'capture') {
+        session.lastMemory = { stage: ev.stage, outcome: ev.outcome };
       } else if (ev.type === 'status') {
         session.status = ev.status;
-        session.lastError = typeof ev.diagnostic === 'string' ? ev.diagnostic.slice(0, 2048) : undefined;
+        session.lastError = typeof ev.diagnostic === 'string' ? ev.diagnostic.slice(0, 2048).replace(/[\uD800-\uDBFF]$/, '') : undefined;
         session.rememberPublishedReport();
       }
       else if (ev.type === 'message') {
@@ -235,6 +241,9 @@ export class Session {
     });
     if (header === undefined) throw new Error(`ヘッダが先頭にない: ${id}`);
     session.persistedCount = session.messages.length;
+    const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    if (stat && !stat.isFile()) throw new Error('セッションの保存先が通常ファイルではありません');
+    if (stat) session.journalIdentity = { dev: stat.dev, ino: stat.ino };
     // A crash after the request journal but before a receipt is not proof of no effect.
     const pending = new Map<string, ToolCall>();
     const rejected = new Set<string>();
@@ -298,6 +307,7 @@ export class Session {
   }
 
   recordMemory(observation: MemoryObservation): void {
+    if (observation.stage !== 'capture') this.lastMemory = { stage: observation.stage, outcome: observation.outcome };
     this.write({ ...observation, type: 'memory', at: new Date().toISOString() });
   }
 
@@ -345,7 +355,7 @@ export class Session {
 
   setStatus(status: SessionStatus, diagnostic?: string): void {
     this.persistFrom(0);
-    const detail = diagnostic?.slice(0, 2048);
+    const detail = diagnostic?.slice(0, 2048).replace(/[\uD800-\uDBFF]$/, '');
     this.write({ type: 'status', status, at: new Date().toISOString(), ...(detail ? { diagnostic: detail } : {}) });
     this.status = status; this.lastError = detail;
     this.rememberPublishedReport();
@@ -400,7 +410,18 @@ export class Session {
   }
 
   private write(ev: SessionEvent): void {
-    fs.appendFileSync(this.file, `${JSON.stringify(ev)}\n`, { encoding: 'utf8', flush: true });
+    const fd = fs.openSync(this.file, fs.constants.O_APPEND | fs.constants.O_RDWR | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      const current = fs.fstatSync(fd, { bigint: true });
+      if (!current.isFile() || current.ino !== this.journalIdentity?.ino || current.dev !== this.journalIdentity.dev) {
+        throw new Error('セッションの保存先が変更されました');
+      }
+      const line = Buffer.from(JSON.stringify(ev) + '\n');
+      if (fs.writeSync(fd, line) !== line.length) throw new Error('セッションの書き込みが不完全です');
+      fs.fsyncSync(fd);
+      const after = fs.fstatSync(fd, { bigint: true });
+      if (after.size !== current.size + BigInt(line.length)) throw new Error('セッションの追記位置が一致しません');
+    } finally { fs.closeSync(fd); }
   }
 }
 
@@ -408,10 +429,12 @@ function summarize(file: string, text: string): SessionSummary {
   const lines = text.split('\n').filter((l) => l.length > 0);
   const header = JSON.parse(lines[0] ?? '') as SessionHeader;
   if (header.type !== 'session') throw new Error(`ヘッダが先頭にない: ${file}`);
+  if (header.id !== path.basename(file, '.jsonl')) throw new Error('セッションIDと履歴が一致しません');
   let status: SessionStatus = 'active';
   let model = header.model;
   for (const line of lines.slice(1)) {
     const ev = JSON.parse(line) as SessionEvent;
+    if (ev.type === 'session') throw new Error('セッションヘッダが重複しています');
     if (ev.type === 'status') status = ev.status;
     if (ev.type === 'connection') model = ev.model;
   }

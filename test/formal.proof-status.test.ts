@@ -1,3 +1,4 @@
+import { mountTestLean } from './lean-runtime.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -24,17 +25,17 @@ test('formal missing runtime, denied execution, unsupported local imports and sy
   const root=fs.realpathSync(temporaryDirectory('modkh-formal-boundary-'));
   try {
     fs.writeFileSync(path.join(root,'Input.lean'),'');const ctx={root,approval,signal:new AbortController().signal};
-    await assert.rejects(formalTools({})[0].execute({path:'Input.lean'},ctx),/Host must configure/);
-    await assert.rejects(formalTools({lean:'/bin/true'})[0].execute({path:'Input.lean'},{...ctx,approval:{approve:async()=>false}}),/approved/);
+    await assert.rejects(formalTools({})[0].execute({path:'Input.lean'},ctx),/\/lean install/);
+    await assert.rejects(formalTools({lean:process.execPath})[0].execute({path:'Input.lean'},{...ctx,approval:{approve:async()=>false}}),/approved/);
     fs.writeFileSync(path.join(root,'Input.lean'),'import Local.Unfinished');
-    await assert.rejects(formalTools({lean:'/bin/true'})[0].execute({path:'Input.lean'},ctx),/dependency closure/);
+    await assert.rejects(formalTools({lean:process.execPath})[0].execute({path:'Input.lean'},ctx),/dependency closure/);
     fs.symlinkSync('Input.lean',path.join(root,'Link.lean'));
-    await assert.rejects(formalTools({lean:'/bin/true'})[0].execute({path:'Link.lean'},ctx),/symlink/);
+    await assert.rejects(formalTools({lean:process.execPath})[0].execute({path:'Link.lean'},ctx),/symlink/);
   } finally {fs.rmSync(root,{recursive:true,force:true});}
 });
-test('real Lean true theorem is accepted/unverified', {skip: !process.env.MODKH_TEST_LEAN && 'Official Lean executable not supplied'},async()=>{
+test('real Lean true theorem is accepted/unverified', async()=>{
   const root=fs.realpathSync(temporaryDirectory('modkh-real-lean-'));
-  try {fs.writeFileSync(path.join(root,'Input.lean'),'theorem truth : True := by trivial');const r=await formalTools({lean:process.env.MODKH_TEST_LEAN})[0].execute({path:'Input.lean'},{root,approval});assert.notEqual(typeof r,'string');if(typeof r==='string')return;assert.equal(JSON.parse(r.output).status,'accepted');assert.equal(r.status,'error');}
+  try {mountTestLean(root);fs.writeFileSync(path.join(root,'Input.lean'),'theorem truth : True := by trivial');const r=await formalTools({})[0].execute({path:'Input.lean'},{root,approval});assert.notEqual(typeof r,'string');if(typeof r==='string')return;assert.equal(JSON.parse(r.output).status,'accepted');assert.equal(r.status,'error');}
   finally {fs.rmSync(root,{recursive:true,force:true});}
 });
 

@@ -95,11 +95,11 @@ Examples inside the chat:
 
 ## Formal tools
 
-Host flags select executables; the model never selects binaries or arbitrary verifier argv:
+The host discovers Lean from `.modkh/elan` under the workspace root. In chat, use `/lean install` to install Lean and `/lean status` to check it without restarting or connecting a model. From the shell, use `modkh lean install` to set it up, `modkh lean status` to inspect it, or `--install-lean` to install it if missing when starting chat. An explicit `--lean PATH` selects an alternative binary. Only use trusted workspaces and verifier binaries.
 
 ```sh
 modkh chat --lisp-config experiments/presets/formal.lisp --trust-lisp-sha256 REVIEWED_SHA256 \
-  --lean /path/to/lean
+  --install-lean
 ```
 
 Install the front verifier with `modkh stateright install` (Rust/Cargo required at installation). Normal chat automatically registers `modkh-micro-zenki` when installed. The Lisp preset uses `micro-zenki`. Both tools require command approval, snapshot bounded inputs, omit API credentials from the environment, and bound time/output. Stateright checks explicit finite-state JSON models; a complete exploration and matching input digest are required for success. Counterexamples are replayed by the host. See [installation, schema and migration](stateright.md). Model checking does not establish equivalence to application code.
@@ -121,6 +121,7 @@ Run focused/source tests and built-entry checks:
 ```sh
 npm run typecheck
 npm run build
+npm run lean:install
 node --test test/lisp*.test.ts test/formal*.test.ts test/language.overlay.test.ts test/language.install-platform.test.ts
 MODKH_TEST_CHAT="file://$PWD/dist/cli/chat.js" MODKH_TEST_FIXED="file://$PWD/dist/model/fixed.js" node --test test/lisp.cli.test.ts
 node scripts/modkh-mutation-check.mjs /tmp/modkh-mutations.json
@@ -133,7 +134,6 @@ Real-server probe (explicit installed binary; does not install or touch a real p
 node scripts/modkh-language-probe.mjs typescript /path/to/typescript-language-server /tmp/ts-result.json --stdio
 node scripts/modkh-language-probe.mjs tailwind /path/to/tailwindcss-language-server /tmp/tailwind-result.json --stdio
 node scripts/modkh-language-probe.mjs commonlisp /path/to/cl-lsp /tmp/cl-result.json
-MODKH_TEST_LEAN=/path/to/lean MODKH_TEST_JAVA=/path/to/java MODKH_TEST_TLA_JAR=/path/to/tla2tools.jar node --test test/formal*.test.ts
 ```
 
 The probe reports initialize-only separately from semantic success. In particular, the current CL probe does not establish global-function runtime definitions. Full PLAN.md acceptance has not been reached; consult the evidence report before relying on unsupported capabilities.

@@ -39,7 +39,7 @@ const ROUTES: Record<string, string[]> = {
   'kiokuko-lisp': ['lisp', 'sbcl', 'common-lisp'],
 };
 const CODING = ['implement', 'implementation', 'feature', 'refactor', 'fix', 'debug', 'bug', 'coding', 'code', '実装', '機能', '修正', 'バグ', 'コード', 'リファクタ', '導入'];
-const CODING_CORE = ['coding-ideal-routine-skill', 'one-shot-software-completion', 'kiokuko-single-purpose-functions'];
+const CODING_CORE = ['coding-ideal-routine-skill', 'one-shot-software-completion', 'kiokuko-single-purpose-functions', 'kiokuko-pstack'];
 function builtinCatalog(): TaskSkill[] {
   return bundledSkills().map(skill => ({ name: skill.name, description: skill.description, keywords: ROUTES[skill.name] ?? [], bundled: true }));
 }
@@ -126,11 +126,12 @@ function localCatalog(root: string, warnings: string[], builtin: readonly TaskSk
 /** Keep delivered instructions verbatim, adding whole sections within the session budget. */
 export function mergeSkillContext(previous: SkillContext | undefined, next: SkillContext): SkillContext {
   if (!previous?.text) return next;
-  const japanese = next.sections.find(section => section.name === JAPANESE_SKILL);
   const warnings = [...next.warnings];
-  // Rebuild from this turn only when keeping the cached prefix would omit mandatory guidance.
-  if (japanese && !previous.selected.includes(JAPANESE_SKILL)
-    && previous.bytes + Buffer.byteLength(japanese.text) > SKILL_CONTEXT_BYTES) {
+  // A long prior session must not silently displace mandatory coding or language guidance.
+  const delivered = new Set(previous.selected);
+  const required = next.sections.filter(section => !delivered.has(section.name)
+    && (section.name === JAPANESE_SKILL || CODING_CORE.includes(section.name)));
+  if (previous.bytes + required.reduce((bytes, section) => bytes + Buffer.byteLength(section.text), 0) > SKILL_CONTEXT_BYTES) {
     [previous, next] = [next, previous];
   }
   let { text, bytes } = previous;

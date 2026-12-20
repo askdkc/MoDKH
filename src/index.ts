@@ -22,9 +22,12 @@ const HELP = `modkh ${VERSION} — MoDKH (Mixture of DKH)
   modkh session list
   modkh plugin list | add <directory> | enable <id> | disable <id> | remove <id>
   modkh stateright install | status
+  modkh lean install | status [--cwd DIR]      後鬼の Lean を .modkh/elan に導入・確認
+  modkh [--cwd DIR] --install-lean             未導入なら Lean を導入してチャット開始
   modkh language status | install [--detected] | retry <id> | update
 
 対話中のコマンド:
+  /lean install | status                       後鬼の Lean を導入・確認（再起動不要）
   /compact                                     保存済みの履歴をローカルで圧縮
   /connect                                     検索できるプロバイダー一覧
   /connect openai                              ChatGPT OAuth / APIキーを選択
@@ -85,6 +88,8 @@ export function parseInvocation(argv: readonly string[]): ParsedInvocation {
       args['help'] = 'true';
     } else if (a === '--version' || a === '-v') {
       args['version'] = 'true';
+    } else if (a === '--install-lean') {
+      args['install-lean'] = 'true';
     } else if (a === '--apikey' || a?.startsWith('--apikey=')) {
       const key = a === '--apikey' ? argv[++i] : a.slice('--apikey='.length);
       if (!key?.trim() || (a === '--apikey' && key.startsWith('--'))) {
@@ -158,6 +163,11 @@ async function dispatch(cmd: string, args: Record<string, string | undefined>, a
     if (cmd === 'chat') {
       const { runChat } = await import('./cli/chat.ts');
       await runChat({ args });
+      return;
+    }
+    if (cmd === 'lean') {
+      const { runLeanCommand } = await import('./cli/lean.ts');
+      await runLeanCommand(args['@positional'] || 'status', args.cwd ?? process.cwd());
       return;
     }
     if (cmd === 'stateright') {

@@ -89,6 +89,8 @@ export interface AgentLoopOptions {
   holdAnswerUntilComplete?: boolean;
   /** Ordinary chat needs a user-visible answer. Host workflows may finish on receipts alone. */
   requireVisibleAnswer?: boolean;
+  /** Ordinary chat can continue prose. Scoped workflows own their recovery prompts. */
+  continueText?: boolean;
   beforeComplete?(): Promise<{ continueWith: string } | { errorMessage: string } | undefined>;
   /** A trusted workflow may settle or revise its work after a persisted tool batch. */
   afterToolBatch?(): Promise<{ continueWith: string } | TurnResult | undefined>;
@@ -109,6 +111,7 @@ export interface AgentLoopOptions {
   recoverContextLimit?(): CompactionState | undefined | Promise<CompactionState | undefined>;
   /** Only applies to the exact, freshly reviewed active boundary. */
   reportFromChecks?(): boolean;
+  outputLimit?(): number | undefined;
   /** Inspect the current projection between complete model/tool exchanges. */
   autoCompact?(outgoing: AgentMessage[], system: string | undefined, tools: ToolSpec[]): Promise<CompactionState | TurnResult | undefined>;
 }
@@ -223,6 +226,8 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
       } },
     } : spec);
   const ledger = previousCalls(messages);
+  // New unknown results already stop this batch and turn. Only unresolved history needs matching here.
+  const pendingHistory = [...ledger.values()].filter(entry => !entry.result || entry.result.status === 'unknown');
   const promptedBrowseInspections = new Set<string>();
   if (opts.signal.aborted) return { outcome: 'interrupted' };
   const initial = opts.taskStart === undefined ? messages.findLast(message => message.role === 'user') : messages[opts.taskStart];
@@ -255,7 +260,8 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
   let repeatedReads = new RepeatedReads();
   // Compaction and resume retain the original tool receipts in the journal.
   const lastRequest = messages.findLastIndex(isUserRequest);
-  for (const entry of previousCalls(messages.slice(Math.max(taskStart, lastRequest))).values()) {
+  for (const entry of (taskStart === 0 && lastRequest <= 0 ? ledger
+    : previousCalls(messages.slice(Math.max(taskStart, lastRequest)))).values()) {
     if (entry.result) { repeatedReads.observe(entry.call, entry.result); stalls?.observe(entry.call, entry.result); }
   }
   let blockedReadRounds = 0;
@@ -266,6 +272,7 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
   let requestedVisibleAnswer = messages.slice(lastRequest + 1).some(m =>
     m.role === 'user' && m.origin === 'host' && m.content === emptyAnswerNotice);
   let recoveringAnswer = requestedVisibleAnswer && messages.at(-1)?.role === 'user';
+  const continued = new Set<string>();
   let truncatedResponse: AgentMessage | undefined;
   let recoveryScope: OutputLimitRecovery['scope'];
   const outgoing = (): AgentMessage[] => {
@@ -313,6 +320,7 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
       repairs = new RepairAttempts();
       repeatedReads = new RepeatedReads();
       blockedReadRounds = 0;
+      continued.clear();
       requestedVisibleAnswer = false;
       recoveringAnswer = false;
     }
@@ -353,7 +361,9 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
       const projected = requestMessages();
       const canRecoverHistory = !recoveredReceipts && !scope && task && opts.model.id.startsWith('ollama/')
         && recoveryTools.size > 0 && projected.at(-1)?.role === 'tool';
+      const maxOutputTokens = opts.outputLimit?.();
       const request: ModelRequest = {
+        ...(maxOutputTokens && { maxOutputTokens }),
         continueAfterImageRejection: true,
         messages: recoveredReceipts ? projectToolRecovery(projected, messages.slice(taskStart)
           .flatMap(m => m.role === 'user' ? [m.content] : [])) : projected,
@@ -437,7 +447,7 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
       continue;
     }
     if (!opts.signal.aborted && stopReason === 'error' && !calls.length && !text && !scope && !recoveredReceipts
-      && turn + 1 < maxTurns && isContextLimitError(errorMessage)) {
+      && !toolInputStarted && !receivedReasoning && turn + 1 < maxTurns && isContextLimitError(errorMessage)) {
       const shorter = await opts.recoverContextLimit?.();
       if (shorter) { compaction = shorter; continue; }
     }
@@ -471,7 +481,22 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
         const terminal = opts.terminalToolBlock?.();
         if (terminal) return { outcome: 'error', errorMessage: terminal };
         if (canRetryAnswer() && !requestedVisibleAnswer && !toolInputStarted && !recoveredReceipts && !calls.length && !truncatedResponse && turn + 1 < maxTurns) {
-          const recovery = await opts.recoverOutputLimit?.();
+          const lastReceipt = messages.slice(taskStart).findLast(m => m.role === 'tool')?.results.at(-1);
+          const failedCheck = lastReceipt && (lastReceipt.status !== 'ok' || /^\[exit code: [1-9]/.test(lastReceipt.output));
+          if (opts.continueText && text.trim() && !failedCheck && !scope && !reporting && !opts.holdAnswerUntilComplete) {
+            if (appendFollowups()) continue;
+            if (continued.size >= 3 || continued.has(text) || opts.followupSignal?.().aborted) {
+              return { outcome: 'error', errorMessage: 'モデル応答は未完了: length' };
+            }
+            continued.add(text);
+            recoveringAnswer = true;
+            opts.hooks?.onRecovery?.('出力上限に達しました。直前の回答の続きを要求します（' + continued.size + '/3）。');
+            appendNotice('Continue the original answer directly after the last visible words. Omit preamble and repeated passages. '
+              + 'Use existing receipts. Only request tools still needed that have not succeeded. Never repeat denied or uncertain operations. '
+              + 'Last visible text (quoted data): ' + JSON.stringify(utf8Suffix(text, 512)));
+            continue;
+          }
+          const recovery = continued.size ? undefined : await opts.recoverOutputLimit?.();
           if (opts.signal.aborted) return { outcome: 'interrupted' };
           if (recovery) {
             opts.hooks?.onRecovery?.('出力上限に達しました。途中の応答を破棄し、残りの作業を一度だけ再要求します。');
@@ -598,8 +623,8 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
       const operationKey = recoveredReceipts && receiptKey(opts.root, call);
       const cached = operationKey && !uncertain ? recoveredReceipts?.get(operationKey) : undefined;
       const inspection = opts.registry.get(call.name)?.readOnly || (call.name === 'browse' && readOnlyBrowseAction(call.args.action));
-      const unresolved = inspection ? undefined : [...ledger.values()].find(entry =>
-        (!entry.result || entry.result.status === 'unknown') && opts.registry.sameOperation(entry.call, call, {
+      const unresolved = inspection ? undefined : pendingHistory.find(entry =>
+        opts.registry.sameOperation(entry.call, call, {
           root: opts.root, approval: opts.approval, signal: opts.signal,
         }));
       const repeated = !opts.signal.aborted && !prior && !uncertain && !unresolved && !scope && !recoveredReceipts && !guarded

@@ -22,7 +22,7 @@ MoDKH は過去の回答、ツール呼び出し、圧縮済みの要約をモ�
 
 pstack が状態遷移や並行処理の不変条件、定理の形式検証を必要と判断すると、モデル JSON と Lean の証明元を指定します。ハーネスは作業完了前に前鬼（Stateright）と後鬼（Lean）を順に呼び、それぞれの結果をセッションに保存します。通常の編集では起動しません。Lisp で検証入力を指定している場合は、その指定を使います。
 
-前鬼には Stateright、後鬼には起動時の `--lean` 指定が必要です。証明の合格判定には、独立した期待命題を `--lean-contract`、照合する定理名を `--lean-theorem` で指定します。前鬼の探索が完了し、後鬼が指定命題を証明できた場合に「形式検証は合格」と表示します。Lean のコンパイルだけで終わった場合は未検証です。
+前鬼は Stateright、後鬼は作業ルートの `.modkh/elan` に導入した Lean を使います。別の実行ファイルを使う場合だけ `--lean PATH` を指定します。証明の合格判定には、独立した期待命題を `--lean-contract`、照合する定理名を `--lean-theorem` で指定します。前鬼の探索が完了し、後鬼が指定命題を証明できた場合に「形式検証は合格」と表示します。Lean のコンパイルだけで終わった場合は未検証です。
 
 ## 機能要件から前鬼・後鬼の検証を始める
 
@@ -32,11 +32,13 @@ pstack が状態遷移や並行処理の不変条件、定理の形式検証を�
 def modkhExpected : Prop := ∀ b : Bool, !(!b) = b
 ```
 
-前鬼を `modkh stateright install` で導入し、Lean の実行ファイルと、証明で照合する定理名を指定して起動します。
+前鬼を `modkh stateright install` で導入したら、期待命題と定理名を指定して起動します。
 
 ```sh
-modkh --lean /path/to/lean --lean-contract Expected.lean --lean-theorem toggle_twice
+modkh --lean-contract Expected.lean --lean-theorem toggle_twice
 ```
+
+後鬼の Lean が未導入なら、チャットで `/lean install` と入力します。`/enno-oduno` が導入を案内した場合は、導入後に元の依頼をもう一度送ってください。未導入の時点ではモデルの呼び出しやファイルの生成は行いません。
 
 モデルに接続したら、チャットに入力します。
 
@@ -181,6 +183,8 @@ modkh stateright install
 modkh stateright status
 modkh
 ```
+
+起動後に `/lean install` で後鬼の Lean を導入し、`/lean status` で確認できます。
 
 導入済みなら、通常起動で前鬼（`modkh-micro-zenki`）を自動登録します。親モデルは状態遷移・競合・不変条件の検証を前鬼に委譲します。`/agents` で確認できます。MoDKHを更新した際も `modkh stateright install` で検証器を更新できます。
 

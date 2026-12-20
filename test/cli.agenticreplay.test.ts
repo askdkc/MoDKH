@@ -1,3 +1,4 @@
+import { diagnoseReplay } from '../src/replay/diagnose.ts';
 import { readSealedReplay } from './sealed-replay.ts';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -709,6 +710,11 @@ function runStorageCase(t: TestContext, options: {
     const events = dirs.length === 1
       ? fs.readdirSync(path.join(runs, dirs[0])).filter(name => /^events(\.[0-9]+)?\.jsonl$/.test(name)) : [];
     if (dirs.length === 1) readSealedReplay(path.join(runs, dirs[0]));
+    if (manifest?.run_id && manifest.capture?.status === 'complete') {
+      const diagnostic = await diagnoseReplay(root, manifest.run_id, new AbortController().signal);
+      assert.equal(diagnostic.status, 'checked', JSON.stringify(diagnostic));
+      assert.ok(diagnostic.events > 0);
+    }
     const store = new SessionStore(path.join(root, 'sessions'));
     const sessions = store.list();
     const session = sessions.length ? store.load(sessions[0].id) : undefined;

@@ -4,9 +4,10 @@ import type { Tool } from '../agent/types.ts';
 import { ToolError } from '../agent/types.ts';
 import { snapshot } from './formal-input.ts';
 import { executeBounded, privateEnvironment, sha256, temporaryDirectory } from '../lisp/runtime.ts';
+import { findLean, leanInstallHint, leanPathError } from './lean-runtime.ts';
 import { staterightTool } from './stateright.ts';
 import { boundLeanReceipt, checkLeanProof, leanProofDriver } from './lean-proof.ts';
-export interface FormalSettings { lean?: string; leanContract?: string; leanTheorem?: string; stateright?: string; timeoutMs?: number }
+export interface FormalSettings { onLeanUnavailable?(reason: string): void; lean?: string; leanContract?: string; leanTheorem?: string; stateright?: string; timeoutMs?: number }
 
 function assertStandaloneLean(bytes: Buffer): void {
   if ([...bytes.toString('utf8').matchAll(/^\s*import\s+([^\r\n]+)/gm)].some(m => !m[1].split(/\s+/).every(name => /^(Init|Lean|Std)(\.[A-Za-z0-9_]+)*$/.test(name)))) {
@@ -32,8 +33,12 @@ export function formalTools(settings: FormalSettings): Tool[] {
       const contract = leanContract && leanTheorem ? snapshot(ctx.root, leanContract, '.lean') : undefined;
       const target = contract ? { expectedPropositionPath: contract.relativePath, theorem: leanTheorem! } : undefined;
       const proofPath = source.relativePath;
-      const runtime = settings.lean;
-      if (!runtime) throw new ToolError('NOT_EXECUTED', 'Host must configure Lean executable; no model-selected binary');
+      const runtime = findLean(ctx.root, settings.lean);
+      if (!runtime) {
+        const reason = settings.lean !== undefined ? leanPathError : leanInstallHint;
+        settings.onLeanUnavailable?.(reason);
+        throw new ToolError('NOT_EXECUTED', reason);
+      }
       assertStandaloneLean(source.bytes);
       if (contract) {
         if (source.digest === contract.digest) throw new ToolError('INVALID_ARGS', 'Proof and expected proposition must be independent inputs');
@@ -41,7 +46,7 @@ export function formalTools(settings: FormalSettings): Tool[] {
       }
       const hashes = { source: source.digest,
         ...(contract ? { contract: contract.digest, checker: sha256(leanProofDriver) } : {}) };
-      if (!await ctx.approval.approve({ kind: 'command', title: `MoDKH ${verifier} verification`, detail: `${runtime}\n${JSON.stringify({ hashes, proofPath, target })}\nTrusted executable inputs: metaprograms may execute OS code. Temporary directory is NOT a sandbox.`, signal: ctx.signal })) throw new ToolError('DENIED', 'Verification not approved');
+      if (!await ctx.approval.approve({ kind: 'command', title: `MoDKH ${verifier} verification`, detail: `${runtime.command}\n${JSON.stringify({ hashes, proofPath, target })}\nTrusted executable inputs: metaprograms may execute OS code. Temporary directory is NOT a sandbox.`, signal: ctx.signal })) throw new ToolError('DENIED', 'Verification not approved');
       if (ctx.signal?.aborted) throw new ToolError('NOT_EXECUTED', 'Verification aborted before launch');
       const dir = temporaryDirectory('modkh-formal-');
       let settled = true;
@@ -51,7 +56,7 @@ export function formalTools(settings: FormalSettings): Tool[] {
         const argv = ['-DwarningAsError=true', ...(contract ? ['-o', 'MoDKHProof.olean'] : []), sourceName];
         const timeoutMs = Math.min(settings.timeoutMs ?? 30000, 30000);
         const inputDigest = sha256(JSON.stringify(target ? { hashes, proofPath, target } : hashes));
-        const receipt = await executeBounded(runtime, argv, { cwd: dir, env: privateEnvironment(dir), inputDigest,
+        const receipt = await executeBounded(runtime.command, argv, { cwd: dir, env: { ...privateEnvironment(dir), ...runtime.env }, inputDigest,
           timeoutMs, maxOutputBytes: 256 * 1024, signal: ctx.signal });
         settled = receipt.cleanup === 'settled';
         const exited = receipt.state === 'exited';

@@ -69,6 +69,8 @@ export function collectWorkProgress(messages: AgentMessage[], start: number, pre
   const seen = new Set(messages.slice(0, start).flatMap(m => m.role === 'assistant' ? m.toolCalls?.map(c => c.id) ?? [] : []));
   const groups = new Map<string, Map<string, Observation>>();
   const retained = new Map<string, Observation>();
+  // Keep the first failure, last failure and first subsequent recovery even in long runs.
+  let firstFailure: Observation | undefined, lastFailure: Observation | undefined, recovery: Observation | undefined;
   const jobStarts = new Map<string, { index: number; command: unknown }>();
   const settledJobs = new Set<string>();
   const tabRevision = new Map<string, number>();
@@ -129,6 +131,11 @@ export function collectWorkProgress(messages: AgentMessage[], start: number, pre
         failed: fresh && (result.status === 'error' || (!!jobId && /^\[status: (?:failed|killed)\]/.test(result.output))
           || (exit !== undefined && exit !== '0' && !queryOutcome(job ? job.command : call.args.command, exit))),
         outcome: usable && Boolean(detail) && !listing && (!browser || action === 'snapshot'), detail: '[' + result.status + '] ' + detail };
+      if (entry.failed) {
+        firstFailure ??= entry;
+        lastFailure = entry;
+        recovery = undefined;
+      } else if (entry.outcome && lastFailure) recovery ??= entry;
       if (previous?.confirmed.some(c => c.receipt === entry.id)) retained.set(entry.id, entry);
       const group = groups.get(action) ?? new Map<string, Observation>();
       const key = entry.action + '\n' + entry.detail;
@@ -139,6 +146,7 @@ export function collectWorkProgress(messages: AgentMessage[], start: number, pre
       groups.set(action, group);
     }
   }
+  for (const entry of [firstFailure, lastFailure, recovery]) if (entry) retained.set(entry.id, entry);
   for (const group of groups.values()) for (const entry of group.values()) retained.set(entry.id, entry);
   progress.observations = [...retained.values()].sort((a, b) => a.index - b.index);
   return progress;

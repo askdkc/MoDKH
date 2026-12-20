@@ -147,3 +147,17 @@ test('執着リセットは同じ箇所への2回目の指摘で過去の応答�
   assert.equal(stdout.match(/執着リセット/g)?.length, 1);
   assert.equal(events.filter(e => e.message?.role === 'assistant').length, 3);
 });
+
+test('review commands stay local unless an analysis is explicitly requested', async () => {
+  const { stdout, requests, calls } = await chatWithMemory('ok', [
+    'first-task', '/memory', '/lean status', '/learn list', '/replay', '/diff', '/memory save テスト | 次回も使う',
+  ]);
+  assert.equal(requests.length, 1);
+  assert.match(stdout, /モデル入力に含めました/);
+  assert.match(stdout, /未導入.*\/lean install/);
+  assert.match(stdout, /保存済みの手順はありません/);
+  assert.match(stdout, /使い方　\/replay/);
+  assert.match(stdout, /repo_unavailable/);
+  assert.match(stdout, /保存を利用できません/);
+  assert.equal(calls.filter(call => call.name === 'memory_capture').length, 0);
+});

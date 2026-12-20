@@ -40,7 +40,7 @@ test('explicit UI leaves all three optional slots available', t => {
 
 test('matched tasks retain Japanese, English and explicit skill routing', t => {
   const root = fixture(t);
-  const coding = ['kiokuko-soul', 'coding-ideal-routine-skill', 'one-shot-software-completion', 'kiokuko-single-purpose-functions'];
+  const coding = ['kiokuko-soul', 'coding-ideal-routine-skill', 'one-shot-software-completion', 'kiokuko-single-purpose-functions', 'kiokuko-pstack'];
   assert.deepEqual(prepareSkillContext('バグを修正', root).selected.toSorted(), [...coding, 'natural-japanese-output'].sort());
   assert.deepEqual(prepareSkillContext('fix error', root).selected.toSorted(), coding.sort());
   assert.deepEqual(prepareSkillContext('こんにちは', root).selected.toSorted(), ['kiokuko-soul', 'natural-japanese-output'].sort());

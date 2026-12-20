@@ -34,6 +34,17 @@ export interface AiSdkModelOptions {
   replayChatReasoning?: boolean;
 }
 
+/** Classify a bounded rejection before shortening diagnostics. Never display the raw HTTP body. */
+export function providerErrorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (!APICallError.isInstance(error)) return message;
+  if ((error.statusCode === 400 || error.statusCode === 413)
+    && (isContextLimitError(message.slice(0, 16384)) || isContextLimitError(error.responseBody?.slice(0, 16384)))) {
+    return 'context_length_exceeded';
+  }
+  return message.slice(0, 300).replace(/[\uD800-\uDBFF]$/, '');
+}
+
 /** A capability rejection is safe to recover from. A bad image, an oversized request or a transport error is not. */
 function rejectsImageInput(error: unknown): boolean {
   if (!APICallError.isInstance(error) || (error.statusCode !== 400 && error.statusCode !== 422)) return false;
@@ -190,7 +201,8 @@ export class AiSdkModel implements Model {
         maxRetries: 0, // The agent loop owns reconnects and discards partial tool calls.
         // providerOptions の実値はすべて JSON オブジェクト。SDK型は index signature が緩いため型の詰め替え。
         ...(providerOptions ? { providerOptions: providerOptions as never } : {}),
-        ...(thinking ? { maxOutputTokens: (thinkingBudget ?? 0) + 8192 } : {}),
+        ...(thinking ? { maxOutputTokens: (thinkingBudget ?? 0) + 8192 }
+          : req.maxOutputTokens ? { maxOutputTokens: req.maxOutputTokens } : {}),
       });
       for await (const part of result.fullStream) {
         arm(); // 受信が継続している間は制限時間を延ばす
@@ -250,7 +262,7 @@ export class AiSdkModel implements Model {
           rejectedImageInput = rejectsImageInput(part.error);
           rejectedToolHistory = APICallError.isInstance(part.error) && part.error.statusCode === 500
             && part.error.message === 'no user query found in messages';
-          errorMessage = (part.error as Error)?.message ?? String(part.error);
+          errorMessage = providerErrorMessage(part.error);
         }
       }
       aborted = signal.aborted;
@@ -260,7 +272,7 @@ export class AiSdkModel implements Model {
         connectionLost ||= isConnectionLoss(e);
         if (APICallError.isInstance(e)) retryStatus = e.statusCode;
         rejectedImageInput = rejectsImageInput(e);
-        errorMessage = (e as Error).message;
+        errorMessage = providerErrorMessage(e);
       }
     } finally { clearTimeout(timer); }
     if (timedOut && !signal.aborted) errorMessage = `モデル応答が制限時間（${this.timeoutMs}ms）を超えるまで何も受信しませんでした。自動再送はしません。`;

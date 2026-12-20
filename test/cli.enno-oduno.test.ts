@@ -1,3 +1,4 @@
+import { mountTestLean } from './lean-runtime.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -18,10 +19,11 @@ const end = [{ type: 'text-delta', text: 'Done' }, { type: 'finish', stopReason:
 test('/enno-oduno is discoverable in the command menu', async () => {
   const terminal: typeof import('../src/cli/terminal.ts') = await import(process.env.MODKH_TEST_TERMINAL ?? '../src/cli/terminal.ts');
   assert.ok(terminal.COMMANDS.some(c => c.value === '/enno-oduno'));
+  assert.ok(terminal.COMMANDS.some(c => c.value === '/lean' && c.detail?.includes('/lean install')));
 });
 
 for (const mode of ['unverified', 'passed', 'rejected', 'counterexample', 'denied', 'stale', 'collision'] as const) test('/enno-oduno generates inputs before verification: ' + mode,
-  { skip: (mode === 'passed' || mode === 'rejected') && !process.env.MODKH_TEST_LEAN && 'Real Lean executable not supplied' }, t => {
+  t => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-enno-')));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const fixture = mode === 'counterexample' ? 'bad' : 'good';
@@ -30,8 +32,9 @@ for (const mode of ['unverified', 'passed', 'rejected', 'counterexample', 'denie
     fs.writeFileSync(path.join(root, 'config.json'), JSON.stringify({ permissions: mode === 'denied' ? 'none' : 'all', language: { autoInstall: false } }));
     const expected = mode === 'rejected' ? 'True' : '∀ n : Nat, n + 0 = n';
     fs.writeFileSync(path.join(root, 'Expected.lean'), 'def modkhExpected : Prop := ' + expected);
-    const lean = mode === 'passed' || mode === 'rejected' || mode === 'counterexample' ? process.env.MODKH_TEST_LEAN : undefined;
-    const args = { cwd: root, model: 'fixed/scripted', stateright, lean, ...(lean && { 'lean-contract': 'Expected.lean', 'lean-theorem': 'goal' }),
+    const bound = mode === 'passed' || mode === 'rejected' || mode === 'counterexample';
+    mountTestLean(root);
+    const args = { cwd: root, model: 'fixed/scripted', stateright, ...(bound && { 'lean-contract': 'Expected.lean', 'lean-theorem': 'goal' }),
       ...(mode === 'collision' && { 'lean-contract': 'Proof.lean', 'lean-theorem': 'goal' }) };
     if (mode === 'stale') {
       fs.writeFileSync(path.join(root, 'Model.json'), model);

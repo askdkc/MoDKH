@@ -62,12 +62,13 @@ test('/pstack on --save survives a restart, and off --save clears it', async () 
 
     // A fresh process starts with the workflow already on, with no keyword in the request.
     const restored = await cli(home, 'バグを修正して\n/exit\n');
-    assert.match(restored.output, /参考手順: [^\n]*pstack/);
+    assert.match(restored.output, /参考手順: [^\n]*(?<!-)pstack/);
 
     const cleared = await cli(home, '/pstack off --save\n/exit\n');
     assert.equal(JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')).pstack, false);
     const after = await cli(home, 'バグを修正して\n/exit\n');
-    assert.doesNotMatch(after.output, /参考手順: [^\n]*pstack/);
+    assert.doesNotMatch(after.output, /参考手順: [^\n]*(?<!-)pstack/);
+    assert.match(after.output, /kiokuko-pstack/);
     assert.equal(cleared.code, 0, cleared.output);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
@@ -77,14 +78,14 @@ test('/pstack on injects without a keyword, and off drops it again', async () =>
   try {
     const on = await cli(home, '/pstack on\nバグを修正して\n/exit\n');
     assert.equal(on.code, 0, on.output);
-    assert.match(on.output, /参考手順: .*pstack/);
+    assert.match(on.output, /参考手順: .*(?<!-)pstack/);
 
     const off = await cli(home, '/pstack on\nバグを修正して\n/pstack off\n続けて\n/exit\n');
     assert.equal(off.code, 0, off.output);
     const notices = [...off.output.matchAll(/参考手順: ([^\n]*)/g)].map(match => match[1]!);
     assert.equal(notices.length, 2, off.output);
-    assert.match(notices[0]!, /pstack/);
-    assert.doesNotMatch(notices[1]!, /pstack/);
+    assert.match(notices[0]!, /(?<!-)pstack/);
+    assert.doesNotMatch(notices[1]!, /(?<!-)pstack/);
     // Switching off must not disturb guidance the session already paid for.
     assert.match(notices[1]!, /kiokuko-soul/);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }

@@ -6,6 +6,7 @@ export interface MemoryConfig {
   enabled: boolean;
   command: string;
   args: string[];
+  projects?: Record<string, string>;
 }
 
 export interface LiteConfig {
@@ -36,6 +37,7 @@ export interface LiteConfig {
    */
   compactionAutoBytes?: unknown;
   workspaceVerification?: unknown;
+  modelOutputDefaults?: Record<string, unknown>;
   modelContextWindows?: Record<string, unknown>;
   diagnostics?: string[];
 }
@@ -107,11 +109,13 @@ function toLiteConfig(parsed: Record<string, unknown>): LiteConfig {
     compactionKeepTurns: parsed.compactionKeepTurns,
     workspaceVerification: parsed.workspaceVerification,
     compactionAutoBytes: parsed.compactionAutoBytes,
+    modelOutputDefaults: parsed.modelOutputDefaults as LiteConfig['modelOutputDefaults'],
     modelContextWindows: parsed.modelContextWindows as LiteConfig['modelContextWindows'],
     memory: {
       enabled: memory?.enabled === true,
       command: memory?.command ?? DEFAULT_CONFIG.memory.command,
       args: memory?.args ?? DEFAULT_CONFIG.memory.args,
+      ...(memory?.projects && typeof memory.projects === 'object' && { projects: memory.projects }),
     },
     ...(diagnostics ? { diagnostics } : {}),
   };

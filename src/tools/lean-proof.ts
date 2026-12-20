@@ -1,3 +1,4 @@
+import type { LeanRuntime } from './lean-runtime.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { executeBounded, privateEnvironment, type ExecutionReceipt } from '../lisp/runtime.ts';
@@ -88,20 +89,20 @@ export function boundLeanReceipt(receipt: ExecutionReceipt): ExecutionReceipt {
 }
 
 export async function checkLeanProof(
-  runtime: string, dir: string, contract: Buffer, theorem: string,
+  runtime: LeanRuntime, dir: string, contract: Buffer, theorem: string,
   options: { inputDigest: string; timeoutMs: number; comparisonTimeoutMs: number; signal?: AbortSignal },
 ) {
-  const env = privateEnvironment(dir);
+  const env = { ...privateEnvironment(dir), ...runtime.env };
   const processOptions = { inputDigest: options.inputDigest, signal: options.signal, cwd: dir, env, maxOutputBytes: 256 * 1024 };
   fs.writeFileSync(path.join(dir, 'MoDKHTarget.lean'), contract, { flag: 'wx', mode: 0o600 });
-  const contractReceipt = boundLeanReceipt(await executeBounded(runtime, ['-DwarningAsError=true', '-o', 'MoDKHTarget.olean', 'MoDKHTarget.lean'], {
+  const contractReceipt = boundLeanReceipt(await executeBounded(runtime.command, ['-DwarningAsError=true', '-o', 'MoDKHTarget.olean', 'MoDKHTarget.lean'], {
     ...processOptions, timeoutMs: options.timeoutMs,
   }));
   if (!cleanExit(contractReceipt)) {
     return { proofStatus: 'unverified', code: 'TARGET_CONTRACT_NOT_CHECKED', contractReceipt } as const;
   }
   fs.writeFileSync(path.join(dir, 'MoDKHCheck.lean'), leanProofDriver, { flag: 'wx', mode: 0o600 });
-  const proofRun = await executeBounded(runtime, ['--run', 'MoDKHCheck.lean', theorem], {
+  const proofRun = await executeBounded(runtime.command, ['--run', 'MoDKHCheck.lean', theorem], {
     ...processOptions, env: { ...env, LEAN_PATH: dir }, timeoutMs: options.comparisonTimeoutMs,
   });
   const proofReceipt = boundLeanReceipt(proofRun);

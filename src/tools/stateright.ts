@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Tool } from '../agent/types.ts';
 import { ToolError } from '../agent/types.ts';
-import { executeBounded, privateEnvironment, temporaryDirectory } from '../lisp/runtime.ts';
+import { executeBounded, privateEnvironment, sha256, temporaryDirectory } from '../lisp/runtime.ts';
 import type { FormalSettings } from './formal.ts';
 import { snapshot } from './formal-input.ts';
 import { findStateright } from './stateright-runtime.ts';
@@ -45,24 +45,34 @@ export function staterightTool(settings: FormalSettings): Tool {
       const source = snapshot(ctx.root, args.path, '.json');
       const runtime = findStateright(settings.stateright);
       if (!runtime) throw new ToolError('NOT_EXECUTED', 'Stateright未導入。modkh stateright install で導入してください');
-      if (!await ctx.approval.approve({ kind: 'command', title: '前鬼: Stateright検証', detail: `${runtime}\n${source.relativePath}\nSHA-256: ${source.digest}`, signal: ctx.signal })) throw new ToolError('DENIED', 'Verification not approved');
-      if (ctx.signal?.aborted) throw new ToolError('NOT_EXECUTED', 'Verification aborted before launch');
-      const dir = temporaryDirectory('modkh-stateright-');
-      let settled = true;
+      const runtimeFd = fs.openSync(runtime, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
       try {
-        fs.writeFileSync(path.join(dir, 'model.json'), source.bytes, { flag: 'wx', mode: 0o600 });
-        const receipt = await executeBounded(runtime, ['--check', 'model.json'], { cwd: dir, env: privateEnvironment(dir), inputDigest: source.digest,
-          timeoutMs: Math.min(settings.timeoutMs ?? 30000, 30000), maxOutputBytes: 256 * 1024, signal: ctx.signal });
-        settled = receipt.cleanup === 'settled';
-        let result: unknown;
-        try { result = JSON.parse(receipt.stdout); } catch { /* No result is not success. */ }
-        const valid = settled && receipt.state === 'exited' && validReport(result, source.digest, source.bytes, receipt.exitCode);
-        const status = valid ? (result as { status: string }).status : 'unverified';
-        return { status: !settled || !['exited', 'not-started'].includes(receipt.state) ? 'unknown' : status === 'passed' ? 'ok' : 'error',
-          output: JSON.stringify({ verifier: 'stateright', status, modelPath: source.relativePath, hashes: { source: source.digest },
-            ...(valid ? { result } : { code: 'STATERIGHT_UNVERIFIED' }), receipt,
-            scope: 'Only this explicit finite-state model and its invariants. No temporal/fairness, TLA+ compatibility or implementation-equivalence claim.' }) };
-      } finally { if (settled) fs.rmSync(dir, { recursive: true, force: true }); }
+        const pinned = fs.fstatSync(runtimeFd, { bigint: true });
+        if (!pinned.isFile() || pinned.size > 128n * 1024n * 1024n) throw new ToolError('NOT_EXECUTED', '検証器を確認できません');
+        const runtimeDigest = sha256(fs.readFileSync(runtimeFd));
+        if (!await ctx.approval.approve({ kind: 'command', title: '前鬼: Stateright検証', detail: `${runtime}\n${source.relativePath}\nSHA-256: ${source.digest}\nVerifier SHA-256: ${runtimeDigest}`, signal: ctx.signal })) throw new ToolError('DENIED', 'Verification not approved');
+        if (ctx.signal?.aborted) throw new ToolError('NOT_EXECUTED', 'Verification aborted before launch');
+        const now = fs.statSync(runtime, { bigint: true });
+        if (now.dev !== pinned.dev || now.ino !== pinned.ino || now.ctimeNs !== pinned.ctimeNs) {
+          throw new ToolError('NOT_EXECUTED', '承認待ちの間に検証器が変更されました');
+        }
+        const dir = temporaryDirectory('modkh-stateright-');
+        let settled = true;
+        try {
+          fs.writeFileSync(path.join(dir, 'model.json'), source.bytes, { flag: 'wx', mode: 0o600 });
+          const receipt = await executeBounded(runtime, ['--check', 'model.json'], { cwd: dir, runtimeFd, env: privateEnvironment(dir), inputDigest: source.digest,
+            timeoutMs: Math.min(settings.timeoutMs ?? 30000, 30000), maxOutputBytes: 256 * 1024, signal: ctx.signal });
+          settled = receipt.cleanup === 'settled';
+          let result: unknown;
+          try { result = JSON.parse(receipt.stdout); } catch { /* No result is not success. */ }
+          const valid = settled && receipt.state === 'exited' && validReport(result, source.digest, source.bytes, receipt.exitCode);
+          const status = valid ? (result as { status: string }).status : 'unverified';
+          return { status: !settled || !['exited', 'not-started'].includes(receipt.state) ? 'unknown' : status === 'passed' ? 'ok' : 'error',
+            output: JSON.stringify({ verifier: 'stateright', status, modelPath: source.relativePath, hashes: { source: source.digest, runtime: runtimeDigest },
+              ...(valid ? { result } : { code: 'STATERIGHT_UNVERIFIED' }), receipt,
+              scope: 'Only this explicit finite-state model and its invariants. No temporal/fairness, TLA+ compatibility or implementation-equivalence claim.' }) };
+        } finally { if (settled) fs.rmSync(dir, { recursive: true, force: true }); }
+      } finally { fs.closeSync(runtimeFd); }
     },
   };
 }

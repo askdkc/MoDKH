@@ -19,16 +19,16 @@ import type { AgentMessage } from '../src/agent/types.ts';
 
 const expectedNames = [
   'coding-ideal-routine-skill', 'natural-japanese-output', 'kiokuko-architecture',
-  'kiokuko-benchmark', 'kiokuko-investigate', 'kiokuko-lisp', 'kiokuko-review',
+  'kiokuko-pstack', 'kiokuko-benchmark', 'kiokuko-investigate', 'kiokuko-lisp', 'kiokuko-review',
   'kiokuko-simple-work', 'kiokuko-single-purpose-functions', 'kiokuko-skill-authoring',
   'kiokuko-soul', 'kiokuko-technical-writing', 'kiokuko-ui-design-soul',
   'kiokuko-verification', 'memory-reasoning', 'one-shot-software-completion', 'pstack',
   'veteran-programmer-skill',
 ];
-test('all 18 bundled skills and 112 resources are present and digest-verified', () => {
+test('all 19 bundled skills and 113 resources are present and digest-verified', () => {
   verifyBundledSkills();
   assert.deepEqual(bundledSkills().map(s => s.name).sort(), expectedNames.sort());
-  assert.equal(bundledSkills().reduce((n, s) => n + Object.keys(s.files).length, 0), 112);
+  assert.equal(bundledSkills().reduce((n, s) => n + Object.keys(s.files).length, 0), 113);
   for (const name of expectedNames) {
     const context = prepareSkillContext(`$${name}`, process.cwd());
     assert.ok(context.selected.includes(name), `explicit ${name} omitted`);

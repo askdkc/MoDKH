@@ -47,3 +47,19 @@ test('exit zero and an unrelated model report cannot establish Stateright succes
     assert.notEqual(typeof r, 'string'); if (typeof r !== 'string') { assert.equal(r.status, 'unknown'); assert.equal(JSON.parse(r.output).status, 'unverified'); }
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('a replaced verifier is never launched under the original approval', async t => {
+  const root = fs.realpathSync(temporaryDirectory('modkh-verifier-swap-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const fake = path.join(root, 'checker');
+  fs.copyFileSync(path.join(fixtures, 'good.json'), path.join(root, 'Model.json'));
+  fs.writeFileSync(fake, '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  await assert.rejects(formalTools({ stateright: fake })[1].execute({ path: 'Model.json' }, {
+    root, approval: { approve: async request => {
+      assert.match(request.detail, /Verifier SHA-256: [a-f0-9]{64}/);
+      fs.renameSync(fake, fake + '.old');
+      fs.writeFileSync(fake, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+      return true;
+    } },
+  }), /検証器が変更/);
+});

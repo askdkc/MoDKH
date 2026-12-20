@@ -29,17 +29,21 @@ AgenticReplay を導入している環境では、`modkh` を起動するとモ�
 
 実行中のツール状態を別の JSONL にも書き出す場合は、`MODKH_TOOL_RECORD_FILE` に保存先を指定できます。各行にはセッション、ターン、接続試行、call ID、状態、理由コードが入ります。コマンド開始後にプロセスが落ちた場合、最後の状態は `unknown` です。バックグラウンドジョブの受付と終了は同じジョブ ID で追えます。
 
+Git の変更は `/diff` で確認できます。`/diff review` は選択中のモデルに差分を送ります。直前の実行結果から手順を保存するには `/learn`、記憶の参照状況は `/memory`、実行記録の診断は `/replay run_<ID>` を使います。[使い方と kiokuko-dsh との対応状況](docs/kiokuko-dsh.md)
+
 ## 前鬼・後鬼による形式検証（任意）
 
 <img src="./enno-oduno.png" alt="役小角と前鬼・後鬼" width="150">
 
-前鬼（Stateright）は有限状態モデルの反例を探し、後鬼（Lean）は定理の証明を検査します。前鬼を使うには、Rust と Cargo を用意して次を実行します。
+前鬼（Stateright）は有限状態モデルの反例を探し、後鬼（Lean）は定理の証明を検査します。Rust と Cargo を用意し、作業するプロジェクトで次を実行します。
 
 ```sh
 modkh stateright install
 modkh stateright status
 modkh
 ```
+
+起動後に **`/lean install`** と入力すると、作業ルートの `.modkh/elan` に Lean を導入します。モデルへの接続や再起動は不要です。`/lean status` でバージョンと実行ファイルを確認できます。後鬼の利用時に Lean が見つからなければ、チャットに導入方法が表示されます。
 
 通常のチャットで `/enno-oduno <実装したい機能>` と入力すると、親モデルが要件から `Model.json` と `Proof.lean` を作り、前鬼・後鬼に渡します。両方に合格すると親が実装とテストを続けます。[起動例と期待命題の指定](docs/features.md#機能要件から前鬼後鬼の検証を始める)
 

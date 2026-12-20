@@ -1,3 +1,4 @@
+import { mountTestLean } from './lean-runtime.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,9 +11,7 @@ const fixed = process.env.MODKH_TEST_FIXED ?? new URL('../src/model/fixed.ts',im
 const step=(id:string,name:string,args:Record<string,unknown>)=>[{type:'tool-call',call:{id,name,args}},{type:'finish',stopReason:'tool-calls'}];
 const done=[{type:'text-delta',text:'integrated'},{type:'finish',stopReason:'stop'}];
 
-for (const mode of ['compile-only', 'proved', 'rejected']) test(`ordinary chat returns formal receipts to the Enno-Oduno MoA head: ${mode}`, {
-  skip: mode !== 'compile-only' && !process.env.MODKH_TEST_LEAN && 'Real Lean executable not supplied',
-}, async () => {
+for (const mode of ['compile-only', 'proved', 'rejected']) test(`ordinary chat returns formal receipts to the Enno-Oduno MoA head: ${mode}`, async () => {
   const root = fs.realpathSync(temporaryDirectory('modkh-formal-chat-'));
   try {
     const preset = new URL('../experiments/presets/formal.lisp', import.meta.url);
@@ -30,6 +29,7 @@ for (const mode of ['compile-only', 'proved', 'rejected']) test(`ordinary chat r
     const coordination = 'Confirm the request within each formal input’s scope, then combine the receipts.';
     const nextRequest = '更新された証明を使い、前鬼と後鬼で検証してください。';
     const bound = mode !== 'compile-only';
+    if (bound) mountTestLean(root);
     const formal = (path: string, config?: string) => bound ? { formalInput: { path, ...(config ? { config } : {}) } } : {};
     const scripts = [
       [step('catalog', 'list_subagents', {}),
@@ -49,7 +49,7 @@ for (const mode of ['compile-only', 'proved', 'rejected']) test(`ordinary chat r
     ];
     const args = { cwd: root, model: 'fixed/scripted', routing: 'auto', 'lisp-config': 'agents.lisp',
       'trust-lisp-sha256': sha256(source), stateright,
-      ...(mode === 'compile-only' ? { lean } : { lean: process.env.MODKH_TEST_LEAN, 'lean-contract': 'Expected.lean', 'lean-theorem': 'goal' }) };
+      ...(mode === 'compile-only' ? { lean } : { 'lean-contract': 'Expected.lean', 'lean-theorem': 'goal' }) };
     const harness = `import {runChat} from ${JSON.stringify(chat)};
       import {FixedModel} from ${JSON.stringify(fixed)};
       import fs from 'node:fs';

@@ -4,12 +4,12 @@
 
 ## 目的別スキル
 
-kiokuko-dshのスキル17件と参照資料を含む43ファイルを、原文のまま `skills/kiokuko-dsh/` に同梱しています。独自の短い `modkh-*` 代用品は廃止しました。pstack 0.15.46（MIT）をMODKH向けに移植した1件と参照資料68件を `skills/pstack/` に別バンドルとして置いています。各バンドルは自前の `manifest.json` とSHA-256で検証します。
+kiokuko-dshのスキル18件と参照資料を含む44ファイルを、原文のまま `skills/kiokuko-dsh/` に同梱しています。独自の短い `modkh-*` 代用品は廃止しました。pstack 0.15.46（MIT）をMODKH向けに移植した1件と参照資料68件を `skills/pstack/` に別バンドルとして置いています。各バンドルは自前の `manifest.json` とSHA-256で検証します。
 
 | 選択条件 | 注入するスキル |
 | --- | --- |
 | スキル適用時の入口 | `kiokuko-soul` |
-| コードの実装・修正 | `coding-ideal-routine-skill`、`one-shot-software-completion`、`kiokuko-single-purpose-functions` |
+| コードの実装・修正 | `coding-ideal-routine-skill`、`one-shot-software-completion`、`kiokuko-single-purpose-functions`、`kiokuko-pstack` |
 | 調査・設計・レビュー | `kiokuko-investigate`、`kiokuko-architecture`、`kiokuko-review` |
 | 性能・検証 | `kiokuko-benchmark`、`kiokuko-verification` |
 | 小さな変更・導入や状態の変更 | `kiokuko-simple-work`、`veteran-programmer-skill` |
@@ -26,7 +26,7 @@ kiokuko-dshのスキル17件と参照資料を含む43ファイルを、原文�
 
 スキル内で著者が `kiokuko:runtime` と指定した部分は全て保持し、`documentation` 部分だけを初期注入から除きます。未分類のスキルはfrontmatterを除いて全文を保持します。独自の要約で規則を削りません。
 
-モデルは `list_skills` で18件の名前・説明・参照パスを確認し、`read_skill` で必要な本文・詳細資料を読みます。`resource` は一覧にある相対パスだけを受け付けます。長い本文には `nextLine` が返り、`startLine` に指定して続きを取得できます。組み込みworker/explorerにも両ツールを公開しています。独自の子プラグインは必要に応じて許可ツール一覧へ追加してください。
+モデルは `list_skills` で19件の名前・説明・参照パスを確認し、`read_skill` で必要な本文・詳細資料を読みます。`resource` は一覧にある相対パスだけを受け付けます。長い本文には `nextLine` が返り、`startLine` に指定して続きを取得できます。組み込みworker/explorerにも両ツールを公開しています。独自の子プラグインは必要に応じて許可ツール一覧へ追加してください。
 
 DSH固有の `kioku_*`、`lisp_*`、Akinator、Goal、lease、`coding_workflow`、`task_completion` はMODKHにはありません。注入時・参照読み取り時にMODKHの適用規則を付け、存在しないAPIの呼び出し・導入・完了待ちを禁止し、実際のMODKHツールと承認に従わせます。Lispワーカーや自動記憶保存そのものを移植したという意味ではありません。
 
@@ -96,6 +96,8 @@ DeepSeek などのプロバイダーは、直前のリクエストと先頭か�
 
 コンテキスト長の75%に達する見込みなら、古い会話をローカルで要約します。`compactionKeepTurns`（既定6、1〜50）を目安に、必要なら残すターン数を減らします。進行中の依頼と追加指示は保持します。残り25%は応答と見積もり誤差のための余裕です。最新の依頼や添付だけで上限を超える場合、履歴を圧縮しても収まらないことがあります。
 
+モデルの既定の出力トークン数は、互換 API のモデル情報または `config.json` の `"modelOutputDefaults": {"local-llm/my-model": 65536}` から取得します。既定値のままでは入力枠が全体の25%未満になる場合、出力枠を全体の25%（最大32,768トークン）に抑えます。自動圧縮の判断には、全体の75%と出力予約後の残量の小さい方を使います。
+
 容量は、Ollama と LM Studio では稼働中モデルの情報、llama-server では選択したモデルのスロットのコンテキスト長、互換APIではモデル一覧から取得します。容量を公開しない接続先でも、`config.json` に `"modelContextWindows": {"local-llm/my-model": 65536}` のように実際のコンテキスト長を指定すると送信前に判定できます。
 
 クラウド接続では、直前のリクエストでプロバイダーが報告した入力と出力の合計がコンテキスト長の75%に達すると、次の送信前に古い履歴を要約します。ChatGPT ではローカルのCodexモデルカタログ、Google・Anthropic ではモデル情報APIを参照します。使用量にはキャッシュ済みの入力を含め、子エージェントや要約リクエストの使用量は加算しません。
@@ -116,7 +118,7 @@ DeepSeek などのプロバイダーは、直前のリクエストと先頭か�
 
 ## 参考実装と検証
 
-[kiokuko-dsh](https://github.com/askdkc/kiokuko-dsh) のローカル参照コミット `795172935041acb29718860458a59501a98fd466` にある、目的別選択、実行手順と文書の分離、重複注入回避、可逆な反復文字列圧縮を参考にMODKHのループへ独立実装しました。KiokukoのDB・タスク状態・モデルによるスキル選択・意味的要約は移植していません。スキルセットは後続の修正で `88dac41e9f92d4638a214825b40e6967499be961` から同梱しました。`manifest.json` に全43ファイルのSHA-256を記録し、読み込み時とビルド時に検証します。MITライセンスも同梱しています。
+[kiokuko-dsh](https://github.com/askdkc/kiokuko-dsh) のローカル参照コミット `795172935041acb29718860458a59501a98fd466` にある、目的別選択、実行手順と文書の分離、重複注入回避、可逆な反復文字列圧縮を参考にMODKHのループへ独立実装しました。KiokukoのDB・タスク状態・モデルによるスキル選択・意味的要約は移植していません。スキルは `89a2ef11312c26c2988f26f7b02de3a479e1be35` に更新しました。`manifest.json` に全44ファイルのSHA-256を記録し、読み込み時とビルド時に検証します。MITライセンスも同梱しています。
 
 pstackは `cursor/plugins` の `pstack` 0.15.46（コミット `792440e8a560a4a3f63748cdee70491ecd412982`、MIT、Copyright (c) 2026 Lauren Tan）をMODKH向けに移植しました。上流のモデルslug、slash command、Task tool、cloud agent、`/loop`、todolist、`agent-transcripts` は、MODKHのplugin ID、`subagents` 設定、`start_subagent`、`read_skill`、セッション記録に置き換えています。`skills/pstack/manifest.json` に69ファイルのSHA-256を記録します。`SKILL.md` は索引だけを持ち、原則24件・プレイブック20件・補助手順24件は `read_skill('pstack', 'references/<name>.md')` で必要時に読みます。
 
@@ -143,7 +145,7 @@ npm test
 
 グローバルにインストール済みのMODKHの更新・動作確認、実プロバイダーへの通信は行っていません。
 
-### スキルセット同梱後の確認結果
+### 初回同梱時の確認結果（旧版 88dac41e）
 
 - 17スキル・26参照資料（計43ファイル）が移植元とバイト単位で一致。全ファイルのSHA-256検証とruntimeブロック抽出が成功。
 - `npm run typecheck`、`npm run build`、`git diff --check`: 成功。

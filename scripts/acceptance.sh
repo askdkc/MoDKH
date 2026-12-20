@@ -164,7 +164,7 @@ echo "$OUTMODELS" | grep -q '接続中: fixed/scripted' || { echo 'FAIL: モデ�
 # この一括実行をオフライン回帰に保つ（SKIP が増えても受け入れの意味が変わらないようにする）。
 MODKH_TEST_FIXED="$WORK/install/node_modules/modkh/dist/model/fixed.js" MODKH_TEST_ENTRY="$CLI" MODKH_TEST_CHAT="$WORK/install/node_modules/modkh/dist/cli/chat.js" MODKH_TEST_TERMINAL="$WORK/install/node_modules/modkh/dist/cli/terminal.js" env -u MODKH_TEST_REAL_AGENTICREPLAY \
   node --test --test-reporter=tap \
-  "$ROOT/test/stateright.install.test.ts" "$ROOT/test/cli.interactive.test.ts" "$ROOT/test/cli.safety.test.ts" \
+  "$ROOT/test/stateright.install.test.ts" "$ROOT/test/lean.runtime.test.ts" "$ROOT/test/cli.interactive.test.ts" "$ROOT/test/cli.safety.test.ts" \
   "$ROOT/test/cli.stop.test.ts" "$ROOT/test/cli.compaction.test.ts" "$ROOT/test/cli.work-progress.test.ts" "$ROOT/test/cli.memory.test.ts" "$ROOT/test/cli.tui.test.ts" \
   "$ROOT/test/cli.agenticreplay.test.ts" "$ROOT/test/cli.cyber.test.ts" "$ROOT/test/cli.enno-oduno.test.ts" "$ROOT/test/terminal.drag-copy.test.ts" \
   "$ROOT/test/plugins.entry.test.ts" "$ROOT/test/subagents.cli.test.ts" "$ROOT/test/composer.flow.test.ts" "$ROOT/test/pdf.cli.test.ts" "$ROOT/test/cli.harness.test.ts" \

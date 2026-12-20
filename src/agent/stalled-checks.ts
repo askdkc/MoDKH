@@ -86,9 +86,14 @@ function resultMetric(code: string) {
   return match && { field: match[1], element: match[3], offset: match.index };
 }
 
+function commandOutput(text: string): string {
+  return text.replace(/\r\n/g, '\n')
+    .replace(/^(\[exit code: \d+\]\n)\[process scope: (?:process-tree|process-group|cgroup-v2)\]\n/, '$1');
+}
+
 function browseOutput(script: BrowseScript, result: ToolResult) {
   if (result.status !== 'ok') return;
-  const match = /^\[exit code: (\d+)\]\n--- stdout ---\ntab: ([\w-]+)\n\n([^\n]+)/.exec(result.output.replace(/\r\n/g, '\n'));
+  const match = /^\[exit code: (\d+)\]\n--- stdout ---\ntab: ([\w-]+)\n\n([^\n]+)/.exec(commandOutput(result.output));
   if (!match || match[2] !== script.tab) return;
   let values: Record<string, unknown> = {};
   if (match[1] === '0' && match[3].startsWith('{')) {
@@ -112,7 +117,7 @@ function checkKey(call: ToolCall): string | undefined {
 }
 
 function observation(call: ToolCall, result: ToolResult, script: BrowseScript | undefined): Observation | undefined {
-  const output = result.output.trim().replace(/\r\n/g, '\n');
+  const output = commandOutput(result.output.trim());
   if (call.name === 'read_file' && result.status === 'ok' && typeof call.args.path === 'string') {
     return { key: fingerprint(['source', call.args.path]), sourceRead: true, outcome: fingerprint(output),
       label: evidenceExcerpt(call.args.path, 120), id: call.id };

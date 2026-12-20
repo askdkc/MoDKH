@@ -11,6 +11,9 @@ interface ModelMetadata {
   context_length?: unknown;
   context_window?: unknown;
   max_model_len?: unknown;
+  default_max_tokens?: unknown;
+  max_output_tokens?: unknown;
+  top_provider?: { max_completion_tokens?: unknown };
   loaded_instances?: { id: string; config?: { context_length?: unknown } }[];
 }
 interface ModelCatalog {
@@ -26,9 +29,20 @@ export function positiveTokenCount(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
+/** Reserve space for input even when a deployment advertises the entire window as output. */
+export function outputBudget(window?: number, advertised?: number) {
+  const capacity = positiveTokenCount(window);
+  const cap = positiveTokenCount(advertised);
+  if (!capacity) return {};
+  const maxOutputTokens = cap && capacity - cap < capacity / 4
+    ? Math.max(1, Math.min(32_768, Math.floor(capacity / 4))) : undefined;
+  const inputThreshold = Math.floor(Math.min(capacity * 0.75, capacity - (maxOutputTokens ?? cap ?? 0)));
+  return { inputThreshold, maxOutputTokens };
+}
+
 /** Resolve the selected deployment only. Some providers omit limits from their model metadata. */
 export async function readContextWindow(ref: string, override: string | undefined, key: string | undefined,
-  signal: AbortSignal): Promise<number | undefined> {
+  signal: AbortSignal, onOutput?: (tokens: number | undefined) => void): Promise<number | undefined> {
   const { provider, model } = parseModelRef(ref);
   const base = modelBaseUrl(provider, override)?.replace(/\/$/, '');
   const headers: Record<string, string> = {};
@@ -77,6 +91,7 @@ export async function readContextWindow(ref: string, override: string | undefine
       return positiveTokenCount(instance?.config?.context_length);
     }
     const entry = body.data?.find(item => item?.id === model);
+    onOutput?.(positiveTokenCount(entry?.default_max_tokens ?? entry?.max_output_tokens ?? entry?.top_provider?.max_completion_tokens));
     return positiveTokenCount(entry?.context_length ?? entry?.context_window ?? entry?.max_model_len);
   } catch {
     return undefined;

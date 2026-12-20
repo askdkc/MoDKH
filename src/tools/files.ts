@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { readSnapshot, withParent } from './descriptor-file.ts';
 import { ToolError, type Tool } from '../agent/types.ts';
 import { resolveInRoot, assertRealInRoot } from './guard.ts';
 
@@ -78,22 +79,18 @@ export const readFileTool: Tool = {
   },
   async execute(args, ctx) {
     const abs = resolveInRoot(ctx.root, args.path);
-    assertRealInRoot(ctx.root, abs);
-    let stat: fs.Stats;
+    const target = assertRealInRoot(ctx.root, abs);
+    let content: string;
     try {
-      stat = fs.statSync(abs);
-    } catch {
+      if (!fs.existsSync(abs)) throw new Error('missing');
+      content = withParent(ctx.root, target, false, file => readSnapshot(file, READ_MAX_FILE_BYTES)).content;
+    } catch (error) {
+      if (error instanceof ToolError && error.code === 'READ_FAILED') throw error;
       throw new ToolError('READ_FAILED', `読めないファイル: ${args.path}`);
-    }
-    if (stat.isDirectory()) {
-      throw new ToolError('READ_FAILED', `ディレクトリは読めない: ${args.path}`);
-    }
-    if (stat.size > READ_MAX_FILE_BYTES) {
-      throw new ToolError('READ_FAILED', `大きすぎるファイル(${stat.size}バイト): ${args.path}`);
     }
     const offset = argPositiveInt(args.offset, 'offset') ?? 1;
     const limit = argPositiveInt(args.limit, 'limit') ?? READ_DEFAULT_LIMIT;
-    const lines = fs.readFileSync(abs, 'utf8').split('\n');
+    const lines = content.split('\n');
     if (lines.at(-1) === '') lines.pop();
     const sliced = lines.slice(offset - 1, offset - 1 + limit);
     const body = sliced.map((l, i) => `${offset + i}: ${l}`).join('\n');

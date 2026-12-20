@@ -117,10 +117,12 @@ export const runCommandTool: Tool = {
         ctx.executionRecord?.skipped('preflight_rejected');
         throw new ToolError('INVALID_ARGS', 'バックグラウンド実行が有効でない');
       }
-      const view = ctx.jobs.start(prepared, ctx.executionRecord);
+      const job = ctx.jobs.start(prepared, ctx.executionRecord);
+      const view = await ctx.jobs.waitForStart(job.id);
+      if (!view.processScope) throw new ToolError('RESULT_UNKNOWN', 'ジョブの起動を確認できません: ' + view.id);
       ctx.executionRecord?.accepted(view.id);
       return [
-        `[job_id: ${view.id}] [status: ${view.status}]`,
+        `[job_id: ${view.id}] [status: ${view.status}] [process scope: ${view.processScope}]`,
         `作業場所: ${view.cwd}`,
         BACKGROUND_JOB_HELP,
       ].join('\n');

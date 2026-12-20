@@ -12,7 +12,7 @@ import { ShellProcess, type ShellName } from './shell-process.ts';
  * Registered jobs never outlive the owning session: `close()` stops every job and waits for the
  * process groups to disappear, so MODKH cannot exit leaving orphaned children.
  */
-export type JobStatus = 'running' | 'stopping' | 'completed' | 'killed' | 'failed';
+export type JobStatus = 'running' | 'stopping' | 'completed' | 'killed' | 'failed' | 'unknown';
 
 export interface JobView {
   id: string;
@@ -23,6 +23,7 @@ export interface JobView {
   cwd: string;
   shell: ShellName;
   status: JobStatus;
+  processScope?: ShellProcess['processScope'];
   startedAt: number;
   finishedAt?: number;
   /** Exit code once settled normally; never invented for a killed or failed job. */
@@ -56,7 +57,7 @@ const LABEL_MAX = 120;
 
 function label(command: string, description?: string): string {
   const text = (description?.trim() || command.trim().split('\n')[0] || command).replace(/\s+/g, ' ');
-  return text.length <= LABEL_MAX ? text : `${text.slice(0, LABEL_MAX - 1)}…`;
+  return text.length <= LABEL_MAX ? text : `${text.slice(0, LABEL_MAX - 1).replace(/[\uD800-\uDBFF]$/, '')}…`;
 }
 
 export class JobRegistry {
@@ -140,13 +141,17 @@ export class JobRegistry {
       },
       (error: Error) => {
         view.finishedAt = Date.now();
-        if (process.stoppedByKill) {
+        if (error instanceof ToolError && error.code === 'RESULT_UNKNOWN') {
+          view.status = 'unknown';
+          view.detail = error.message.split('\n')[0];
+        } else if (process.stoppedByKill) {
           view.status = 'killed';
           // A human-supplied reason is more useful than the generic cause; keep it.
           view.detail ??= '停止を要求された';
         } else { view.status = 'failed'; view.detail = error.message.split('\n')[0]; }
       },
     ).finally(() => {
+      view.processScope = process.processScope;
       record.unreadOut = process.out.produced - record.outCursor;
       record.unreadErr = process.err.produced - record.errCursor;
       this.notice(record);
@@ -157,13 +162,19 @@ export class JobRegistry {
     return { ...view };
   }
 
+  async waitForStart(id: string): Promise<JobView> {
+    const record = this.require(id);
+    await record.process.started;
+    return { ...record.view, processScope: record.process.processScope };
+  }
+
   list(): JobView[] {
-    return [...this.jobs.values()].map(record => ({ ...record.view }));
+    return [...this.jobs.values()].map(record => ({ ...record.view, processScope: record.process.processScope }));
   }
 
   get(id: string): JobView | undefined {
     const record = this.jobs.get(id);
-    return record ? { ...record.view } : undefined;
+    return record ? { ...record.view, processScope: record.process.processScope } : undefined;
   }
 
   private require(id: string): JobRecord {
@@ -181,7 +192,7 @@ export class JobRegistry {
     record.errCursor = err.next;
     record.unreadOut = 0;
     record.unreadErr = 0;
-    return { job: { ...record.view }, stdout: out.text, stderr: err.text, dropped: out.dropped + err.dropped };
+    return { job: { ...record.view, processScope: record.process.processScope }, stdout: out.text, stderr: err.text, dropped: out.dropped + err.dropped };
   }
 
   /**
@@ -236,6 +247,8 @@ export class JobRegistry {
     const live = [...this.jobs.values()].filter(record => record.view.status === 'running' || record.view.status === 'stopping');
     for (const record of live) { record.view.status = 'stopping'; record.process.stop('killed'); }
     await Promise.allSettled(live.map(record => record.process.result));
+    const unconfirmed = this.list().filter(job => job.status === 'unknown');
     this.jobs.clear();
+    if (unconfirmed.length) throw new ToolError('RESULT_UNKNOWN', '停止を確認できないジョブ: ' + unconfirmed.map(job => job.id + ' ' + job.detail).join(', '));
   }
 }

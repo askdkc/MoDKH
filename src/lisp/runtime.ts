@@ -14,6 +14,7 @@ export interface ExecutionReceipt {
   stderr: string;
   inputDigest: string;
   cleanup: 'settled' | 'unknown';
+  processScope?: 'process-group';
   outputBytes?: number;
   outputTruncated?: boolean;
   terminationReason?: 'aborted' | 'timed-out' | 'output-limit' | 'unknown';
@@ -30,14 +31,25 @@ export function temporaryDirectory(prefix: string): string { return fs.mkdtempSy
 export function executeBounded(command: string, args: string[], options: {
   cwd: string; env: NodeJS.ProcessEnv; inputDigest: string; timeoutMs: number;
   maxOutputBytes?: number; signal?: AbortSignal;
+  /** Keep a verified runtime open through spawn, including when the configured symlink changes. */
+  runtimeFd?: number;
   /** Trusted verbose builds may retain a bounded tail instead of being killed. */
   outputOverflow?: 'stop' | 'tail';
 }): Promise<ExecutionReceipt> {
-  const base: ExecutionReceipt = { state: 'not-started', exitCode: null, signal: null, stdout: '', stderr: '', inputDigest: options.inputDigest, cleanup: 'settled' };
+  const base: ExecutionReceipt = { state: 'not-started', exitCode: null, signal: null, stdout: '', stderr: '', inputDigest: options.inputDigest, cleanup: 'settled', processScope: 'process-group' };
   if (options.signal?.aborted) return Promise.resolve(base);
   if (process.platform === 'win32') return Promise.resolve({ ...base, stderr: 'POSIX process groups required' });
   return new Promise(resolve => {
-    const child = spawn(command, args, { cwd: options.cwd, env: options.env, shell: false, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const fd = options.runtimeFd;
+    let executable = command;
+    if (fd !== undefined) {
+      const stat = fs.fstatSync(fd, { bigint: true });
+      if (process.platform === 'linux') executable = '/proc/self/fd/3';
+      else if (process.platform === 'darwin') executable = '/.vol/' + stat.dev + '/' + stat.ino;
+      else return resolve({ ...base, stderr: 'Descriptor-bound launch unavailable' });
+    }
+    const child = spawn(executable, args, { argv0: command, cwd: options.cwd, env: options.env, shell: false, detached: true,
+      stdio: fd === undefined ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe', fd] });
     let closed = false, finished = false, bytes = 0;
     const decoders = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') };
     let stopped: ExecutionReceipt['state'] | undefined;

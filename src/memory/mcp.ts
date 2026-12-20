@@ -11,6 +11,8 @@ export interface McpOptions {
   env?: Record<string, string>;
   connectTimeoutMs?: number;
   callTimeoutMs?: number;
+  /** Only the memory profile may opt into the single-choice native save form. */
+  memoryReview?: boolean;
 }
 
 /** 応答を失った要求は、サーバー側で実行済みの可能性がある。 */
@@ -26,12 +28,15 @@ export class McpRequestError extends Error {
 interface McpResponse {
   jsonrpc: '2.0';
   id?: number | string | null;
+  method?: string;
+  params?: { mode?: string; message?: string; requestedSchema?: { properties?: { choice?: { enum?: unknown } } } };
   result?: unknown;
   error?: { code: number; message: string };
 }
 
 /** newline-delimited JSON-RPC 2.0。要求の再送は行わない。 */
 export class McpStdioClient {
+  private review?: (message: string) => Promise<boolean>;
   private child: ChildProcess | null = null;
   private connecting: Promise<boolean> | null = null;
   private stopping: Promise<void> | null = null;
@@ -115,6 +120,12 @@ export class McpStdioClient {
         let msg: McpResponse;
         try { msg = JSON.parse(line) as McpResponse; }
         catch { continue; }
+        if (msg?.method && msg.id != null) {
+          if (msg.method === 'elicitation/create' && this.opts.memoryReview && msg.jsonrpc === '2.0') {
+            void this.answerReview(child, msg);
+          }
+          continue;
+        }
         if (!msg || typeof msg.id !== 'number') continue;
         const pending = this.pending.get(msg.id);
         if (!pending) continue;
@@ -128,7 +139,7 @@ export class McpStdioClient {
 
     try {
       const result = await this.request('initialize', {
-        protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'modkh', version: APP_VERSION },
+        protocolVersion: '2025-06-18', capabilities: this.opts.memoryReview ? { elicitation: { form: {} } } : {}, clientInfo: { name: 'modkh', version: APP_VERSION },
       }, this.connectTimeoutMs, signal);
       if (!result || typeof result !== 'object') throw new Error('MCP初期化応答が不正');
       if (signal?.aborted || this.closed) throw new Error('MCP接続を中断した');
@@ -160,8 +171,32 @@ export class McpStdioClient {
     return result?.tools ?? [];
   }
 
-  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
-    const result = await this.request('tools/call', { name, arguments: args }, undefined, signal) as {
+  private async answerReview(child: ChildProcess, msg: McpResponse) {
+    const approve = this.review;
+    this.review = undefined;
+    const form = msg.params;
+    const text = form?.message;
+    let save = false;
+    if (approve && form?.mode === 'form' && typeof text === 'string' && text.length <= 1600
+      && !/[\x00-\x09\x0b-\x1f\x7f-\x9f]/u.test(text)
+      && JSON.stringify(form.requestedSchema?.properties?.choice?.enum) === '["save","decline"]') {
+      try { save = await approve(text); } catch { /* decline */ }
+    }
+    if (this.child === child && !this.closed && !this.stopping && child.stdin?.writable) {
+      const result = save ? { action: 'accept', content: { choice: 'save' } } : { action: 'decline' };
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\n');
+    }
+  }
+
+  async reviewCapture(args: Record<string, unknown>, approve: (message: string) => Promise<boolean>, signal?: AbortSignal) {
+    if (!this.opts.memoryReview || this.review) throw new McpRequestError('メモリの確認を開始できません', false);
+    this.review = approve;
+    try { return await this.callTool('memory_capture', args, signal, 200000); }
+    finally { this.review = undefined; }
+  }
+
+  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, timeout?: number): Promise<string> {
+    const result = await this.request('tools/call', { name, arguments: args }, timeout, signal) as {
       isError?: boolean;
       content?: { type: string; text?: string }[];
     } | null;

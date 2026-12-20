@@ -53,6 +53,7 @@ export function prepareCommand(args: Record<string, unknown>, root: string): { c
 function statusLine(view: JobView): string {
   const parts = [`[status: ${view.status}]`];
   if (view.exitCode !== undefined && view.exitCode !== null) parts.push(`[exit code: ${view.exitCode}]`);
+  if (view.processScope) parts.push(`[process scope: ${view.processScope}]`);
   if (view.detail) parts.push(`[${view.detail}]`);
   const elapsed = Math.round(((view.finishedAt ?? Date.now()) - view.startedAt) / 1000);
   parts.push(`${elapsed}秒`);
@@ -110,7 +111,7 @@ export function jobTools(jobs: JobRegistry): Tool[] {
       const views = jobs.list();
       if (views.length === 0) return '(実行中のジョブはない)';
       return views.map(view => {
-        const head = `${view.id}  ${view.kind}  ${view.status}  ${view.label}`;
+        const head = `${view.id}  ${view.kind}  ${view.status}  ${view.processScope ?? 'starting'}  ${view.label}`;
         return view.detail ? `${head}  [${view.detail}]` : head;
       }).join('\n');
     },
@@ -138,6 +139,7 @@ export function jobTools(jobs: JobRegistry): Tool[] {
         const view = jobs.get(id);
         if (!view) throw new ToolError('NOT_EXECUTED', `不明なジョブ: ${id}`);
         if (view.status !== 'running' && view.status !== 'stopping') {
+          if (view.status === 'unknown') throw new ToolError('RESULT_UNKNOWN', statusLine(view));
           const read = jobs.read(id);
           const parts = [statusLine(view)];
           if (read.stdout) parts.push(`--- stdout ---\n${read.stdout}`.trimEnd());
