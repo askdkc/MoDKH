@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { Control, WriterLease } from '../src/policy/control.ts';
-import { PolicyEngine } from '../src/policy/engine.ts';
+import { phases, PolicyEngine, type Phase } from '../src/policy/engine.ts';
 import { Enforcement } from '../src/policy/enforcement.ts';
 import { ToolRegistry } from '../src/tools/registry.ts';
 import { createFileTool } from '../src/tools/edit.ts';
@@ -45,12 +45,25 @@ test('policy ABI: stale grant, unknown input, stop, budget, scheduler and recove
   assert.equal(engine.decide('scheduler', 12, 7, 3, 4), 3);
   assert.equal(engine.decide('budget', 1, 0, 1), 0);
   assert.equal(engine.decide('lifecycle', 7, 1), 0);
-  for (const next of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]) {
-    assert.equal(engine.decide('lifecycle', 8, next), Number([3, 4, 5, 9].includes(next)));
-  }
   assert.equal(engine.decide('recovery', 8, 1, 0, 1), 0);
   assert.equal(engine.decide('emergency-stop', 3, 4, 1, 0), 0);
   assert.equal(engine.decide('acceptance', 1, 0, 1, 1, 0, 1), 0);
+});
+
+test('lifecycle permits resume only after an uncertain checkpoint is reconciled', () => {
+  const engine = new PolicyEngine(process.env.MODKH_POLICY_DIR);
+  const recoveryTransitions: [Phase, Phase[]][] = [
+    ['unknown', ['reconciling']],
+    ['reconciling', ['suspended', 'completed', 'failed', 'retryable']],
+    ['suspended', ['queued', 'cancelled']],
+    ['retryable', ['queued', 'cancelled']],
+  ];
+  for (const [prior, allowed] of recoveryTransitions) {
+    for (const next of phases) {
+      assert.equal(engine.decide('lifecycle', phases.indexOf(prior), phases.indexOf(next)),
+        Number(allowed.includes(next)), `${prior} -> ${next}`);
+    }
+  }
 });
 
 test('separate processes contend on exact targets and wildcard, stale owners cannot publish', t => {
@@ -156,8 +169,11 @@ test('OS sandbox exposes input but denies writes, host data and outbound sockets
 
 test('isolated worker hands off both saved and reconciled checkpoints without replay', {skip: !process.env.MODKH_OS_TEST}, t => {
   const {base, root} = fixture(t);
-  const commands = ['test -f input', 'test ! -f missing'];
-  fs.writeFileSync(path.join(root, 'input'), 'ready');
+  const firstInput = path.join(root, 'first');
+  const secondInput = path.join(root, 'second');
+  const commands = ['test -f first', 'test -f second', 'test ! -f missing'];
+  fs.writeFileSync(firstInput, 'ready');
+  fs.writeFileSync(secondInput, 'ready');
   const plan = path.join(base, 'plan.json');
   fs.writeFileSync(plan, JSON.stringify(commands));
   const profile = JSON.parse(fs.readFileSync(process.env.MODKH_POLICY!, 'utf8'));
@@ -179,33 +195,39 @@ test('isolated worker hands off both saved and reconciled checkpoints without re
   assert.equal(cli('work').phase, 'suspended');
   assert.equal(cli('work').status, 'idle');
   assert.equal(cli('resume').step, 1);
+  assert.equal(cli('work').phase, 'suspended');
+  assert.equal(cli('resume').step, 2);
   assert.equal(cli('work').phase, 'completed');
   assert.equal(cli('submit').phase, 'completed');
 
   cli('submit', 'interrupted');
+  assert.equal(cli('work', 'interrupted').step, 1);
+  assert.equal(cli('resume', 'interrupted').step, 1);
   const control = new Control();
   t.after(() => control.db.close());
   control.db.exec(`CREATE TRIGGER interrupt_checkpoint BEFORE UPDATE OF phase ON modkh_queue
-    WHEN OLD.id='interrupted' AND OLD.phase='running' AND NEW.phase='suspended'
+    WHEN OLD.id='interrupted' AND OLD.step=1 AND OLD.phase='running' AND NEW.phase='suspended'
     BEGIN SELECT RAISE(ABORT, 'fixture checkpoint failure'); END`);
   const interrupted = run('work', 'interrupted');
   assert.equal(interrupted.status, 1, interrupted.stderr);
   assert.match(interrupted.stderr, /fixture checkpoint failure/);
-  // The first command succeeded. It would now fail if a new worker replayed it.
-  fs.unlinkSync(path.join(root, 'input'));
+  // Both commands succeeded. Either would now fail if a new worker replayed it.
+  fs.unlinkSync(firstInput);
+  fs.unlinkSync(secondInput);
   control.db.exec("DROP TRIGGER interrupt_checkpoint; UPDATE modkh_queue SET expires=0 WHERE id='interrupted'");
   const { jobs } = cli('status', 'interrupted');
   const lost = jobs.find((job: { id: string }) => job.id === 'interrupted');
   assert.equal(lost.phase, 'unknown');
+  assert.equal(lost.step, 1);
   const key = `${lost.id}/${lost.step}/${lost.owner}`;
   const confirmed = cli('reconcile', lost.id, '--key', key, '--outcome', 'completed');
   assert.equal(confirmed.phase, 'suspended');
-  assert.equal(confirmed.step, 1);
+  assert.equal(confirmed.step, 2);
   assert.equal(cli('work', lost.id).status, 'idle');
-  assert.equal(cli('resume', lost.id).step, 1);
+  assert.equal(cli('resume', lost.id).step, 2);
   const completed = cli('work', lost.id);
   assert.equal(completed.phase, 'completed');
-  assert.equal(completed.step, 2);
+  assert.equal(completed.step, 3);
   assert.equal(cli('work', lost.id).status, 'idle');
 });
 

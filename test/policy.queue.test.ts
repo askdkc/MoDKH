@@ -78,6 +78,13 @@ test('reconciliation advances only confirmed checkpoints and completes only at t
   assert.throws(() => queue.reconcile(second.id, plan, key, 'completed', 1), /Invalid checkpoint/);
   assert.deepEqual(queue.list(), [unknown]);
 
+  db.exec(`CREATE TRIGGER interrupt_reconciliation BEFORE UPDATE OF step ON modkh_queue
+    WHEN OLD.phase='unknown' AND NEW.phase='suspended'
+    BEGIN SELECT RAISE(ABORT, 'fixture reconciliation failure'); END`);
+  assert.throws(() => queue.reconcile(second.id, plan, key, 'completed', 3), /fixture reconciliation failure/);
+  assert.deepEqual(queue.list(), [unknown]);
+  db.exec('DROP TRIGGER interrupt_reconciliation');
+
   const checkpoint = queue.reconcile(second.id, plan, key, 'completed', 3);
   assert.equal(checkpoint.phase, 'suspended');
   assert.equal(checkpoint.step, 2);
