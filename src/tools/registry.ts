@@ -19,7 +19,12 @@ export class ToolRegistry {
   private tools: Map<string, Tool>;
   private readonly onExecute?: () => void;
 
-  constructor(tools: Tool[], onExecute?: () => void) {
+  private enforcement?: import('../policy/enforcement.ts').Enforcement;
+  private actor?: import('../identity/broker.ts').Principal;
+  constructor(tools: Tool[], onExecute?: () => void, enforcement?: import('../policy/enforcement.ts').Enforcement,
+    actor = enforcement?.actor) {
+    this.enforcement = enforcement;
+    this.actor = actor;
     this.onExecute = onExecute;
     this.tools = new Map();
     for (const tool of tools) {
@@ -90,10 +95,16 @@ export class ToolRegistry {
     // Display observers must not affect whether an accepted tool runs.
     try { this.onExecute?.(); } catch { /* advisory only */ }
     try {
-      const output = await tool.execute(call.args as Record<string, unknown>, { ...ctx, callId: call.id });
-      if (typeof output === 'string') return { ...base, status: 'ok', output };
+      const context = { ...ctx, callId: call.id };
+      const output = this.enforcement && this.actor
+        ? await this.enforcement.run(this.actor, tool, call, context)
+        : await tool.execute(call.args, context);
+      const provenance = this.enforcement?.profile && this.actor
+        ? { provenance: this.enforcement.provenance(this.actor, call.name, typeof output === 'string' ? output : output.output) }
+        : {};
+      if (typeof output === 'string') return { ...base, ...provenance, status: 'ok', output };
       if (!output || !['ok', 'error', 'unknown', 'not-executed'].includes(output.status) || typeof output.output !== 'string') throw new Error('Invalid tool outcome');
-      return { ...base, status: output.status, output: output.output, ...(output.image && { image: output.image }),
+      return { ...base, ...provenance, status: output.status, output: output.output, ...(output.image && { image: output.image }),
         ...(output.fileDigest && { fileDigest: output.fileDigest }) };
     } catch (e) {
       if (e instanceof ToolError && (e.code === 'NOT_EXECUTED' || e.code === 'DENIED')) {

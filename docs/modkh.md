@@ -14,9 +14,7 @@ Limits: input 64 KiB, combined process output 256 KiB, evaluation 10 seconds, 64
 
 ## Verification isolation policy
 
-`--verification-isolation required` is a host-owned requirement for delegated edit acceptance. Plugins, child prompts and skill contents cannot lower it. There is currently no verified OS enforcement backend: this mode returns `not-executed`, `isolation: unavailable`, and a structured `not-started` receipt, without launching the fixed checker or applying the edited snapshot. The receipt digest includes the isolation policy. This is refusal when isolation is unavailable, not an implementation of OS isolation.
-
-The compatibility default is `--verification-isolation integrity-only`. It retains the existing snapshot/digest/freshness checks and explicitly reports `private-snapshot-not-os-sandbox`; it is suitable only for trusted checker/input code. It does not protect host secrets or prevent arbitrary OS writes. No mode currently reports `os-enforced`. This option does not sandbox evaluation of the trusted Lisp configuration itself.
+`--verification-isolation required` is host-owned. Select an OS backend with `MODKH_SANDBOX` or enable a [protected profile](control-policy.md). Missing backends prevent acceptance. Failed launches never retry outside the sandbox. The default `integrity-only` without a configured backend records `private-snapshot-not-os-sandbox`. Trusted Lisp configuration evaluation remains a host operation.
 
 ## Configuration API
 
@@ -74,7 +72,7 @@ A normal `modkh chat` turn can end with one fixed check that the model cannot ch
 
 `root` must equal the real path of the session directory, so a project with the same file names elsewhere never triggers it. `sources` lists the files the model may change; `protected` lists the checker and its dependencies. Each array holds up to 32 relative paths, and no path may be absolute, contain `..`/`.git`, or appear in both lists. Every listed file must be an existing single-link regular file of at most 2 MiB; symlinks fail the whole check. Files outside these lists are not inspected, so a project-wide pass is not implied.
 
-The check runs in a fresh temporary copy built only from the listed files, through the ordinary approval path, with a 30-second limit and a restricted environment. It is not an OS sandbox. `--verification-isolation required` skips it and reports `not-executed`, and a configured Lisp head check keeps its own verdict.
+The check runs in a fresh temporary copy built only from the listed files, through the ordinary approval path, with a 30-second limit and a restricted environment. Without a configured backend, `--verification-isolation required` skips it and reports `not-executed`, and a configured Lisp head check keeps its own verdict.
 
 For an accepted turn the completion line names the SHA-256 of the command, input paths and file contents, and is only shown when this turn ended on the same fingerprint that exited zero. A failed check returns its output (marked as data, not instructions) to the model once for one revision; the same candidate is never re-run, a third candidate is not executed, and a denied approval is not retried. Reused evidence is limited to the same fingerprint. Verdicts are `passed`, `failed`, `unverified` (no change), `not-executed` (no approval or required isolation), `stale` (candidate or verifier changed during the run) and `unknown` (exit state or cleanup could not be settled). A still-running background job blocks the check. Provisional model prose is withheld until the check settles, but the journal still records the transcript.
 

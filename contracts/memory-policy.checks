@@ -1,0 +1,6 @@
+(theorem memory-policy-contract)
+(case input-0 ("1" "1" "1" "1" "2") "1\n")
+(case input-1 ("1" "0" "1" "1" "2") "0\n")
+(case input-2 ("1" "1" "0" "1" "2") "0\n")
+(case input-3 ("1" "1" "1" "2" "2") "0\n")
+(mutant bypass memory-policy 1 memory-policy-contract)

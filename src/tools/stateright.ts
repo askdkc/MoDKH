@@ -1,3 +1,4 @@
+import { policy } from '../policy/engine.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Tool } from '../agent/types.ts';
@@ -66,7 +67,9 @@ export function staterightTool(settings: FormalSettings): Tool {
           let result: unknown;
           try { result = JSON.parse(receipt.stdout); } catch { /* No result is not success. */ }
           const valid = settled && receipt.state === 'exited' && validReport(result, source.digest, source.bytes, receipt.exitCode);
-          const status = valid ? (result as { status: string }).status : 'unverified';
+          const accepted = policy().decide('acceptance', Number(receipt.state === 'exited'), receipt.exitCode ?? -1,
+            Number(settled), Number(valid && receipt.inputDigest === source.digest), 0, 0);
+          const status = valid && (accepted || receipt.exitCode === 1) ? (result as { status: string }).status : 'unverified';
           return { status: !settled || !['exited', 'not-started'].includes(receipt.state) ? 'unknown' : status === 'passed' ? 'ok' : 'error',
             output: JSON.stringify({ verifier: 'stateright', status, modelPath: source.relativePath, hashes: { source: source.digest, runtime: runtimeDigest },
               ...(valid ? { result } : { code: 'STATERIGHT_UNVERIFIED' }), receipt,

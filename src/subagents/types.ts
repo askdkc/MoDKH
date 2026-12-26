@@ -24,6 +24,7 @@ export interface SubagentResult {
   code?: 'EDIT_TURN_LIMIT';
   verification?: import('./verification.ts').Verification;
   formalEvidence?: unknown[];
+  provenance?: import('../agent/types.ts').ToolResult['provenance'];
 }
 export interface DelegationRecord {
   runId: string;

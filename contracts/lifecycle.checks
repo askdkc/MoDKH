@@ -1,0 +1,6 @@
+(theorem lifecycle-contract)
+(case input-0 ("7" "8") "1\n")
+(case input-1 ("7" "1") "0\n")
+(case input-2 ("4" "0") "0\n")
+(case input-3 ("8" "1") "0\n")
+(mutant bypass lifecycle 1 lifecycle-contract)

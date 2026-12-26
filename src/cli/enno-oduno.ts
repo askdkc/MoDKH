@@ -50,6 +50,7 @@ type PreparationOptions = Pick<AgentLoopOptions, 'model' | 'root' | 'approval' |
 interface VerificationOptions {
   contract?: string;
   theorem?: string;
+  enforcement?: import('../policy/enforcement.ts').Enforcement;
   countTool(): void;
   withParentPermissions(tools: Tool[]): Tool[];
   formalPlan: ReturnType<typeof pstackFormalChecks>;
@@ -58,7 +59,7 @@ interface VerificationOptions {
 
 /** The parent authors the two inputs with its existing file permissions. Verifiers see only saved versions. */
 export async function prepareEnnoInputs(messages: AgentMessage[], tools: Tool[], opts: PreparationOptions,
-  { contract, theorem, countTool, withParentPermissions, formalPlan, headChecks }: VerificationOptions): Promise<TurnResult> {
+  { contract, theorem, countTool, enforcement, withParentPermissions, formalPlan, headChecks }: VerificationOptions): Promise<TurnResult> {
   const root = fs.realpathSync(opts.root);
   if (contract) {
     const expected = path.resolve(root, contract);
@@ -109,7 +110,7 @@ export async function prepareEnnoInputs(messages: AgentMessage[], tools: Tool[],
         return save(ennoInputs.lean, args.source, ctx);
       } },
   ];
-  const registry = new ToolRegistry([...reads, ...withParentPermissions(writers)], countTool);
+  const registry = new ToolRegistry([...reads, ...withParentPermissions(writers)], countTool, enforcement);
   let prompted = false;
   const generation = await runAgentLoop(messages, { ...opts, system, registry, skills: false, holdAnswerUntilComplete: true,
     taskContext: 'まず上記の要件を形式化してください。write_stateright_model と write_lean_proof で入力を保存すると、検証後に実装段階へ進みます。',

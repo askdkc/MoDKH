@@ -15,6 +15,8 @@ interface ReviewHost {
   approval: TerminalApprovalGate;
   memory: KiokukoMemory;
   memoryEnabled: boolean;
+  lessonRefs?: import('../memory/lessons.ts').LessonRef[];
+  stop?: AbortSignal;
   auditMemory(event: MemoryObservation): void;
   write(text: string): void;
   onUsage(tokens: TokenUsage): void;
@@ -26,7 +28,7 @@ export async function runReviewCommand(line: string, host: ReviewHost): Promise<
   if (!command) return false;
   const { cwd, model, session, write, onUsage, approval } = host;
   const stop = new AbortController();
-  const { signal } = stop;
+  const signal = host.stop ? AbortSignal.any([host.stop, stop.signal]) : stop.signal;
   const cancel = () => { stop.abort(); approval.interrupt(); };
   const confirm = (title: string) => (detail: string) => approval.confirmOnce({ kind: 'edit', title, detail, signal });
   process.on('SIGINT', cancel);
@@ -35,7 +37,7 @@ export async function runReviewCommand(line: string, host: ReviewHost): Promise<
       if (line !== '/learn') {
         write(displayText(await manageLessons(cwd, line, confirm('保存した手順を削除'), signal)) + '\n');
       } else if (!model) write('先にモデルに接続してください。\n');
-      else write(await learnFromTurn(cwd, session.id, session.messages, model, confirm('プロジェクトの手順を保存'), signal, onUsage) + '\n');
+      else write(await learnFromTurn(cwd, session.id, session.messages, model, confirm('プロジェクトの手順を保存'), signal, onUsage, host.lessonRefs) + '\n');
     } else if (command === 'replay') {
       const check = await diagnoseReplay(cwd, line.slice(7).trim(), signal);
       write(check.status === 'invalid_run_id' ? '使い方　/replay run_<ID>\n'

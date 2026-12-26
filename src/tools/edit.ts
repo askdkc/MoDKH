@@ -71,11 +71,13 @@ export const createFileTool: Tool = {
     }
     let createdParent = false;
     try {
-      withParent(ctx.root, approvedTarget, true, (file, created) => {
+      const create = () => withParent(ctx.root, approvedTarget, true, (file, created) => {
         createdParent = created;
         if (creationTarget(ctx.root, abs) !== approvedTarget) throw new ToolError('NOT_EXECUTED', '作成先が変更された');
         fs.writeFileSync(file, content, { encoding: 'utf8', flag: 'wx', flush: true });
       });
+      ctx.recheck?.();
+      if (ctx.writer) ctx.writer.publish(create); else create();
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
       if (createdParent) throw new ToolError('CREATE_CONFLICT', '親ディレクトリは作成したが、競合したファイルには書き込んでいない');
@@ -189,11 +191,13 @@ export async function replaceFileContents(rel: string, old: string, updated: str
   } catch (e) {
     throw new ToolError('NOT_EXECUTED', `承認後の対象を確認できないため書き込まない: ${(e as Error).message}`);
   }
-  withParent(ctx.root, approvedTarget, false, file => publishEdit(file, snapshot, updated, () => {
+  const replace = () => withParent(ctx.root, approvedTarget, false, file => publishEdit(file, snapshot, updated, () => {
     if (ctx.signal?.aborted || assertRealInRoot(ctx.root, abs) !== approvedTarget) {
       throw new ToolError('NOT_EXECUTED', '対象の変更または中断を検出したため書き込まない');
     }
   }));
+  ctx.recheck?.();
+  if (ctx.writer) ctx.writer.publish(replace); else replace();
   const notice = ctx.analyze ? await safeAnalysis(() => ctx.analyze!(abs, 'write')) : '';
   return { status: 'ok' as const, fileDigest: createHash('sha256').update(updated).digest('hex'),
     output: `${rel} を編集した${notice ? `\n\n${notice}` : ''}` };

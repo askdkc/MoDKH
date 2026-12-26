@@ -207,6 +207,9 @@ export class PluginManager {
         const definition = admitted.microagent.definition;
         return { descriptor: admitted.descriptor, module: { define: () => structuredClone(definition) }, release };
       }
+      if (process.env.MODKH_POLICY !== undefined && !admitted.descriptor.builtin) {
+        throw new Error('Only built-in or declarative plugins are allowed in protected mode');
+      }
       if (inspectPackage(admitted.directory).digest !== digest) throw new Error('Plugin changed before import');
       const module = await importWithSignal(`${pathToFileURL(path.join(admitted.directory, admitted.descriptor.entry)).href}?digest=${digest}`, signal);
       return { descriptor: admitted.descriptor, module, release };

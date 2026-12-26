@@ -19,6 +19,8 @@ const HELP = `modkh ${VERSION} — MoDKH (Mixture of DKH)
       [--routing auto] [--lean PATH] [--stateright PATH]
       [--lean-contract FILE.lean --lean-theorem NAME]
   modkh auth login chatgpt
+  modkh queue submit|work|resume|cancel|reconcile|status|stop|restart [--id KEY] [--plan FILE] [--service PG_SERVICE]
+  modkh control status | stop | resume | revoke <agent-id> | acknowledge <worker-id> [--service PG_SERVICE]
   modkh session list
   modkh plugin list | add <directory> | enable <id> | disable <id> | remove <id>
   modkh stateright install | status
@@ -136,6 +138,30 @@ export function main(argv: readonly string[]): void {
 
 async function dispatch(cmd: string, args: Record<string, string | undefined>, argv: readonly string[]): Promise<void> {
   try {
+    if (cmd === 'queue') {
+      const { queueCommand } = await import('./scheduler/worker.ts');
+      process.stdout.write(JSON.stringify(await queueCommand(args)) + '\n');
+      return;
+    }
+    if (cmd === 'control') {
+      const { Control } = await import('./policy/control.ts');
+      const control = new Control();
+      try {
+        const [action, id, ...extra] = (args['@positional'] ?? '').split(' ');
+        if (extra.length || !['stop','status','resume','revoke','acknowledge'].includes(action) ||
+            Boolean(id) !== ['revoke','acknowledge'].includes(action)) throw Error('Invalid control command');
+        if (args.service && !['stop','status'].includes(action)) throw Error('--service supports control stop and status only');
+        if (action === 'revoke') control.revoke(id);
+        const state = action === 'acknowledge' ? control.acknowledge(id) : control.command(action);
+        if (args.service) {
+          const { RunQueue, postgres } = await import('./scheduler/queue.ts');
+          const queue = new RunQueue(postgres(args.service));
+          const remote = action === 'stop' ? queue.halt() : queue.status();
+          process.stdout.write(JSON.stringify({ local: state, remote }) + '\n');
+        } else process.stdout.write(JSON.stringify(state) + '\n');
+      } finally { control.db.close(); }
+      return;
+    }
     if (cmd === 'chat') {
       const { recordChat, formatRecordingDiagnostic } = await import('./cli/agenticreplay.ts');
       if (process.env.MODKH_AGENTICREPLAY_LAUNCH_CWD && process.env.MODKH_AGENTICREPLAY_APIKEY) {

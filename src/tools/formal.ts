@@ -1,3 +1,4 @@
+import { policy } from '../policy/engine.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Tool } from '../agent/types.ts';
@@ -60,7 +61,8 @@ export function formalTools(settings: FormalSettings): Tool[] {
           timeoutMs, maxOutputBytes: 256 * 1024, signal: ctx.signal });
         settled = receipt.cleanup === 'settled';
         const exited = receipt.state === 'exited';
-        const accepted = exited && receipt.exitCode === 0;
+        const accepted = Boolean(policy().decide('acceptance', Number(exited), receipt.exitCode ?? -1,
+          Number(settled), Number(receipt.inputDigest === inputDigest), 0, 0));
         const status = accepted ? 'accepted' : exited && receipt.exitCode !== 0 ? 'failed' : receipt.state === 'not-started' ? 'not-executed' : 'unverified';
         {
           const proof = accepted && settled && contract && target

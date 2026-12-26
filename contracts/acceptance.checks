@@ -1,0 +1,6 @@
+(theorem acceptance-contract)
+(case input-0 ("1" "0" "1" "1" "1" "1") "1\n")
+(case input-1 ("1" "0" "0" "1" "1" "1") "0\n")
+(case input-2 ("1" "0" "1" "0" "1" "1") "0\n")
+(case input-3 ("1" "0" "1" "1" "0" "1") "0\n")
+(mutant bypass acceptance 1 acceptance-contract)

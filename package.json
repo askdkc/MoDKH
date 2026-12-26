@@ -21,7 +21,12 @@
     "experiments/presets",
     "native/stateright/Cargo.toml",
     "native/stateright/Cargo.lock",
-    "native/stateright/src"
+    "native/stateright/src",
+    "scripts/build-policies.mjs",
+    "scripts/policy-audit.mjs",
+    "scripts/linux-sandbox.mjs",
+    "native/lispect",
+    "contracts"
   ],
   "exports": {
     "./plugin-api": {
@@ -38,7 +43,9 @@
     "test:stateright": "cargo test --locked --manifest-path native/stateright/Cargo.toml && node --test test/stateright*.test.ts test/formal.tools.test.ts",
     "build": "tsc -p tsconfig.json && node scripts/build-grammars.mjs && node scripts/verify-bundled-skills.mjs",
     "typecheck": "tsc --noEmit && tsc -p test/tsconfig.json",
-    "test": "node --test --test-reporter=tap \"test/*.test.ts\" \"test/*.test.mjs\""
+    "test": "node --test --test-reporter=tap \"test/*.test.ts\" \"test/*.test.mjs\"",
+    "build:policies": "node scripts/build-policies.mjs",
+    "verify:policies": "node scripts/build-policies.mjs --regression"
   },
   "keywords": [
     "cli",

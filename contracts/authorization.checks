@@ -1,0 +1,5 @@
+(theorem authority)
+(case allow ("1" "0" "1" "1" "1" "1") "1\n")
+(case deny ("1" "1" "1" "1" "1" "1") "0\n")
+(case ask ("1" "0" "1" "1" "1" "0") "2\n")
+(mutant bypass authorize 1 authority)

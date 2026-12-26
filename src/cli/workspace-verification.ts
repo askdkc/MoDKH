@@ -1,3 +1,5 @@
+import { isolationEnabled } from '../sandbox/launch.ts';
+import { policy } from '../policy/engine.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -66,7 +68,7 @@ export function workspaceVerification(config: VerificationConfig, cwd: string, a
         verdict = 'unverified';
         return;
       }
-      if (isolation === 'required') {
+      if (isolation === 'required' && !isolationEnabled()) {
         verdict = 'not-executed';
         return { errorMessage: '最終差分を未検証: OS隔離が必須ですが、対応する検証実行基盤がありません。' };
       }
@@ -92,7 +94,8 @@ export function workspaceVerification(config: VerificationConfig, cwd: string, a
         : !isDeepStrictEqual(identities(candidate), identities(read())) || !isDeepStrictEqual(staged, identities(read(temp))) ? 'stale'
         : receipt.state === 'not-started' ? 'not-executed'
         : receipt.state !== 'exited' || receipt.exitCode === null ? 'unknown'
-        : receipt.exitCode === 0 ? 'passed' : 'failed';
+        : policy().decide('acceptance', 1, receipt.exitCode, Number(cleanup), Number(receipt.inputDigest === digest),
+          Number(isolationEnabled()), Number(isolation === 'required')) ? 'passed' : 'failed';
       attempts.set(digest, verdict);
       if (verdict === 'passed') { verifiedDigest = receipt.inputDigest; return; }
       if (verdict === 'failed' && attempts.size < 2) {

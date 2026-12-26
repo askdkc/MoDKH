@@ -48,6 +48,8 @@ jobs:
           printf '/lean install\n/lean status\n/exit\n' | node src/index.ts chat | tee "$RUNNER_TEMP/lean-chat.log"
           grep -F 'このまま後鬼を使えます' "$RUNNER_TEMP/lean-chat.log"
           node src/index.ts lean status
+      - name: 委譲チェーンの包含を Lean で証明
+        run: ELAN_HOME="$PWD/.modkh/elan" .modkh/elan/bin/lean -DwarningAsError=true contracts/Delegation.lean
       - name: 型検査とビルド
         run: |
           npm run typecheck

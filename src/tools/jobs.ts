@@ -162,6 +162,12 @@ export class JobRegistry {
     return { ...view };
   }
 
+  retainWriter(id: string, lease: import('../policy/control.ts').WriterLease) {
+    const process = this.jobs.get(id)?.process;
+    if (!process) throw new ToolError('RESULT_UNKNOWN', 'Unknown background job');
+    lease.retainUntil(process.result);
+  }
+
   async waitForStart(id: string): Promise<JobView> {
     const record = this.require(id);
     await record.process.started;

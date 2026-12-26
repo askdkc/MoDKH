@@ -1,3 +1,4 @@
+import { isolatedLaunch, isolationEnabled } from '../sandbox/launch.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -163,8 +164,10 @@ export class ShellProcess {
     this.timeoutMs = opts.timeoutMs ?? 0;
     const flags = opts.shell === 'bash' ? ['-eu', '-o', 'pipefail'] : name === 'bash' ? ['-o', 'pipefail'] : [];
     const supervisor = fileURLToPath(new URL('../../scripts/command-supervisor.mjs', import.meta.url));
-    this.child = spawn(process.execPath, [supervisor, file, ...flags, '-c', command], {
-      cwd, env: opts.env, detached: true, stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
+    const args = [...flags, '-c', command];
+    const launch = isolationEnabled() ? isolatedLaunch(cwd, file, args) : { file, args, env: opts.env };
+    this.child = spawn(process.execPath, [supervisor, launch.file, ...launch.args], {
+      cwd, env: launch.env, detached: true, stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
     });
     this.result = new Promise<ShellResult>((resolve, reject) => {
       this.settle = resolve;

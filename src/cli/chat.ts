@@ -1,3 +1,5 @@
+import { brokeredModel } from '../identity/broker.ts';
+import { Enforcement } from '../policy/enforcement.ts';
 import { lookupLessons } from '../memory/lessons.ts';
 import { findLean, leanInstallHint, leanPathError } from '../tools/lean-runtime.ts';
 import { runLeanCommand } from './lean.ts';
@@ -157,17 +159,22 @@ export async function runChat(opts: ChatOptions): Promise<void> {
   if (args.java || args['tla-jar']) throw new Error('Java/TLCは廃止しました。modkh stateright install とモデルJSONを使用してください');
   const verificationIsolation = args['verification-isolation'] ?? 'integrity-only';
   if (verificationIsolation !== 'required' && verificationIsolation !== 'integrity-only') throw new Error('--verification-isolation must be required or integrity-only');
+  let host: Enforcement | undefined;
+  let settled = true;
   const makeModel: typeof buildModelFromRef = (ref, ...rest) => {
     if (args['lisp-config'] && ref.startsWith('hermes/')) throw new Error('MoDKH head cannot use remote server-side tools outside host authority');
     const connected = (opts.modelFactory ?? buildModelFromRef)(ref, ...rest);
     reportLocalRecordingLimit(parseModelRef(ref).provider);
-    return connected;
+    return host?.model(connected) ?? connected;
   };
   const cwd = path.resolve(args['cwd'] ?? process.cwd());
   if (args['install-lean'] === 'true') {
     if (args.lean !== undefined) throw new Error('--lean と --install-lean は同時に指定できません');
     await runLeanCommand('install', cwd);
   }
+  const { Control } = await import('../policy/control.ts');
+  const control = new Control();
+  try { control.assertRunning(); } finally { control.db.close(); }
   const lisp = args['lisp-config'] ? await loadLispConfiguration(path.resolve(cwd, args['lisp-config']), args['trust-lisp-sha256'] ?? '', { sbcl: args.sbcl }) : undefined;
   if (args.routing && args.routing !== 'auto') throw new Error('--routing supports only explicit auto');
   if (args.routing && !lisp) throw new Error('--routing requires --lisp-config');
@@ -214,6 +221,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
     session = store.create(cwd, 'unconnected');
   }
 
+  const enforcement = host = new Enforcement(cwd, session.id);
   const continuationState = new WeakMap();
   const nextCompletionArt = completionArtPicker();
   const toolDisplay = new ToolDisplay(session.messages, number => ui.setToolResult?.(number));
@@ -305,6 +313,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
   const agentSettings = parseAgentSettings(config.subagents);
   for (const diagnostic of [...(config.diagnostics ?? []), ...agentSettings.diagnostics, ...manager.discover().diagnostics]) ui.write(`(プラグイン: ${diagnostic})\n`);
   // Jobs belong to this session: closing the CLI stops them instead of orphaning children.
+  settled = false;
   const jobs = new JobRegistry();
   const browseTabs = new BrowseTabs(session.messages);
   const closeBrowseTabs = async (): Promise<void> => {
@@ -312,7 +321,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
     if (remaining.length) ui.write(`(browse: タブの終了を確認できません: ${remaining.join(', ')})\n`);
   };
   const tools = defaultToolsWithJobs(jobs, browseTabs);
-  if (!lisp) {
+  if (!lisp && !enforcement.profile) {
     try { tools.push(...await projectMcpTools(cwd, ids => ui.setMcpServers?.(ids), {
       approve: request => approval.approve({ kind: 'command', ...request }),
       onError: message => ui.write(`(プロジェクトMCP: ${JSON.stringify(message)})\n`),
@@ -356,7 +365,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
   let manualLimit = parseSubagentLimit(config.subagentLimit);
   const childLimit = () => manualLimit ?? providerSubagentLimit(modelId);
   const subagents = new SubagentService({
-    manager, store, parent: session, root: cwd, tools: [...tools, ...languageTools(language), ...formalTools({
+    enforcement, manager, store, parent: session, root: cwd, tools: [...tools, ...languageTools(language), ...formalTools({
       onLeanUnavailable: reason => { leanFailure = reason; },
       lean: args.lean, leanContract: args['lean-contract'], leanTheorem: args['lean-theorem'],
       stateright: args.stateright,
@@ -370,13 +379,28 @@ export async function runChat(opts: ChatOptions): Promise<void> {
       if (!ref) throw new Error('/connect でモデルを接続してください');
       const provider = parseModelRef(ref).provider;
       const baseUrl = ref === modelId ? connectionBaseUrl : undefined;
+      if (enforcement.profile && provider !== 'fixed') {
+        if (!enforcement.profile.brokerSocket) throw new Error('Protected children require a credential broker');
+        if (['chatgpt','hermes'].includes(provider)) throw new Error('Provider does not support scoped API keys');
+        const service = JSON.stringify([ref, modelBaseUrlFor(provider, baseUrl)]);
+        return { ref, create: actor => {
+          if (!actor || !enforcement.allows({ action: 'credential.use', resource: service }, actor)) throw Error('Credential not granted');
+          return brokeredModel(enforcement.profile!.brokerSocket!, actor, service, ref, token =>
+            (opts.modelFactory ?? buildModelFromRef)(ref, baseUrl, 0, token, { timeoutMs }));
+        } };
+      }
       const key = connectionKey(provider, baseUrl);
-      return { ref, create: () => makeModel(ref, baseUrl, 0, key, { timeoutMs }) };
+      return { ref, create: () => (opts.modelFactory ?? buildModelFromRef)(ref, baseUrl, 0, key, { timeoutMs }) };
     },
     progress: message => ui.write(`${ui.interactive ? message.replace(/^(\[[^\]]+\]) 子を実行: .+$/, '$1 子を実行中') : message}\n`),
     activity: status => ui.setSubagent?.(status, session.delegationCount),
     onUsage,
   });
+  enforcement.signal.addEventListener('abort', () => {
+    approval.interrupt();
+    void subagents.cancelAll('Emergency stop');
+    void jobs.close().catch(() => {});
+  }, { once: true });
   // Analysis must never delay an edit. After a write the tool already reports success, so this
   // runs in the background and its result is attached to the next read of the same file.
   const pendingAnalysis = new Map<string, Promise<string | null>>();
@@ -420,7 +444,9 @@ export async function runChat(opts: ChatOptions): Promise<void> {
   const parentTools = [...subagents.parentTools([...headTools, ...languageTools(language)]), staged.tool()];
 
   // 任意メモリ(既定無効)。接続不能でも会話は続く。
-  const memory = openKiokukoMemory(config.memory.enabled, {
+  let lessonRefs: import('../memory/lessons.ts').LessonRef[] = [];
+  const memoryEnabled = config.memory.enabled && enforcement.allows({ action: 'memory.read', resource: 'kiokuko' });
+  const memory = openKiokukoMemory(memoryEnabled, {
     command: config.memory.command,
     args: config.memory.args,
     connectTimeoutMs: 1500,
@@ -527,6 +553,8 @@ export async function runChat(opts: ChatOptions): Promise<void> {
       ac.abort();
       approval.interrupt();
     };
+    enforcement.check();
+    enforcement.signal.addEventListener('abort', onSigint, { once: true });
     // Stop処理の回収が終わるまで、重ねたSIGINTで所有子を置き去りにしない。
     process.on('SIGINT', onSigint);
     const followups: { input: string; pasted: ImageAttachment[]; content: Extract<AgentMessage, { role: 'user' }> }[] = [];
@@ -589,7 +617,17 @@ export async function runChat(opts: ChatOptions): Promise<void> {
       // The existing Lisp head workflow retains authority when it defines its own checks.
       let workspaceCheck: ReturnType<typeof workspaceVerification> | undefined;
       if (!direct && !lisp?.headChecks && workspaceCheckConfig) {
-        try { workspaceCheck = workspaceVerification(workspaceCheckConfig, cwd, approval, ac.signal, verificationIsolation); }
+        if (!enforcement.allows({ action: 'process.exec', resource: JSON.stringify(['sh', '.', workspaceCheckConfig.command]) })) {
+          throw new Error('Workspace verification outside the grant');
+        }
+        try {
+          workspaceCheck = workspaceVerification(workspaceCheckConfig, cwd, approval, ac.signal, verificationIsolation);
+          if (workspaceCheck && enforcement.profile) {
+            const before = workspaceCheck.beforeComplete;
+            workspaceCheck.beforeComplete = (...params) => enforcement.effect(enforcement.actor, 'workspace.acceptance',
+              workspaceCheckConfig, () => Promise.resolve(before(...params)));
+          }
+        }
         catch { throw new Error('workspaceVerification: 開始時の検証入力を読み取れません'); }
       }
       const resetIfRepeated = () => {
@@ -605,7 +643,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
       };
       const reset = typeof submission === 'string' && resetIfRepeated();
       let memoryText: string | null = null;
-      if (config.memory.enabled && !direct && !reset && input.trim()) {
+      if (memoryEnabled && !direct && !reset && input.trim()) {
         const started = Date.now();
         memoryText = await memory.recall(input, config.memory.projects?.[cwd], AbortSignal.any([ac.signal, AbortSignal.timeout(1500)]));
         auditMemory({ stage: memoryText === null ? 'unavailable' : 'retrieved',
@@ -619,11 +657,12 @@ export async function runChat(opts: ChatOptions): Promise<void> {
       if (config.memory.enabled && (direct || reset || recall?.omitted)) {
         auditMemory({ stage: 'omitted', outcome: direct ? 'direct' : reset ? 'reset' : recall?.omitted });
       }
-      let lessons = !direct && !reset && input.trim() ? await lookupLessons(cwd, input).catch(error => {
+      let lessons = enforcement.allows({ action: 'memory.read', resource: 'lessons' }) && !direct && !reset && input.trim() ? await lookupLessons(cwd, input).catch(error => {
         const code = (error as NodeJS.ErrnoException).code;
         ui.write('プロジェクトの手順を参照できませんでした（' + (code && /^[A-Z_]+$/.test(code) ? code : '読込失敗') + '）\n');
         return undefined;
       }) : undefined;
+      lessonRefs = lessons ? JSON.parse(lessons).map(({ id, revision }: import('../memory/lessons.ts').LessonRef) => ({ id, revision })) : [];
       const memoryContext = [recall?.text, lessons].filter(Boolean).join('\n');
       const ciContext = !lisp && /\b(ci|github actions)\b/i.test(input) && /\b(fail(?:s|ed|ing|ure)?|broken|red)\b|失敗|落ち/u.test(input.toLowerCase())
         && fs.existsSync(path.join(cwd, '.github', 'workflows'))
@@ -715,10 +754,10 @@ export async function runChat(opts: ChatOptions): Promise<void> {
       const countTool = () => ui.setTurnToolCount?.(++turnToolCount);
       const registry = new ToolRegistry([
         ...parentTools, ...subagentTools(subagents, lisp ? 'explicit' : 'ordinary'), ...(formalPlan ? [formalPlan.tool] : []),
-      ], countTool);
+      ], countTool, enforcement);
       // A manual launch authorizes this call only. Queued followups use the model's normal registry.
       const directOutcome = direct && await runDirectAgent(direct, session,
-        new ToolRegistry(subagentTools(subagents), countTool), cwd, ac.signal, approval, ui, toolDisplay);
+        new ToolRegistry(subagentTools(subagents), countTool, enforcement), cwd, ac.signal, approval, ui, toolDisplay);
       const continueInChat = !directOutcome || (directOutcome.outcome === 'complete' && followups.length > 0 && !ac.signal.aborted);
       if (turnSkills && !lisp) sessionSkills = mergeSkillContext(sessionSkills, turnSkills);
       const guidance = lisp ? turnSkills : sessionSkills;
@@ -781,7 +820,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
           model: activeModel!, root: cwd, approval: toolApproval, signal: ac.signal, hooks, checkpoint, taskStart: turnStart, maxTurns,
           promptCacheKey: session.id, reasoning: reasoningLevel ?? undefined, compaction: session.compaction, takeFollowups,
           toolRecording: fileToolRecording(session.id, message => process.stderr.write(message)),
-        }, { contract: args['lean-contract'], theorem: args['lean-theorem'], countTool, formalPlan, headChecks, withParentPermissions: tools => subagents.parentTools(tools) });
+        }, { contract: args['lean-contract'], theorem: args['lean-theorem'], countTool, enforcement, formalPlan, headChecks, withParentPermissions: tools => subagents.parentTools(tools) });
         if (prepared.outcome === 'complete') {
           session.append({ role: 'user', origin: 'host', content: '前鬼・後鬼の形式検証は合格しました。元の機能要件の実装とテストを親セッションで続けてください。' });
           prepared = undefined;
@@ -934,12 +973,12 @@ export async function runChat(opts: ChatOptions): Promise<void> {
         else if (!delivering && (workspaceCheck || direct || usedTools)) ui.write('依頼全体の検証結果はありません。\n');
         // 会話完了後、メモリ保存の提案(有効かつ書き込み可のときだけ)
         const lastAssistant = [...session.messages].reverse().find((m) => m.role === 'assistant');
-        if (!delivering && config.memory.enabled && lastAssistant?.role === 'assistant' && lastAssistant.content) {
-          const result = await memory.captureIfApproved(
+        if (!delivering && memoryEnabled && enforcement.allows({ action: 'memory.write', resource: 'kiokuko' }) && lastAssistant?.role === 'assistant' && lastAssistant.content) {
+          const result = await enforcement.effect(enforcement.actor, 'memory.write', lastAssistant.content, () => memory.captureIfApproved(
             { title: lastAssistant.content.split('\n')[0].slice(0, 60).replace(/[\uD800-\uDBFF]$/, ''), body: lastAssistant.content },
             async (display) => !ac.signal.aborted && approval.confirmOnce({ kind: 'edit', title: 'メモリ保存の提案', detail: display, signal: ac.signal }),
             ac.signal,
-          );
+          ));
           auditMemory({ stage: 'capture', outcome: result });
           // 保存されたときだけ画面に出し、unavailable/declined の静かな結果は監査に残す。
           if (result === 'saved') ui.write('(メモリに保存しました)\n');
@@ -966,6 +1005,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
       finally { await closeBrowseTabs(); }
       restoreFollowups();
       ui.setActivity?.(null);
+      enforcement.signal.removeEventListener('abort', onSigint);
       process.removeListener('SIGINT', onSigint);
       // 中断・エラー時も、その時点までの応答をセッションに残す
       try { checkpoint(); saveWorkspaceRecord(); } finally { await releaseReport(); }
@@ -1173,7 +1213,8 @@ export async function runChat(opts: ChatOptions): Promise<void> {
       const exit = () => { process.exitCode = 130; idle.abort(); };
       process.once('SIGINT', exit);
       let input: string | null;
-      try { input = await lines.next(idle.signal); }
+      if (enforcement.signal.aborted) break;
+      try { input = await lines.next(AbortSignal.any([idle.signal, enforcement.signal])); }
       finally { process.off('SIGINT', exit); }
       if (input === null) break;
       // Multiline pasted code is a prompt, not an executable slash command.
@@ -1217,8 +1258,16 @@ export async function runChat(opts: ChatOptions): Promise<void> {
         await runLeanCommand(line.slice('/lean'.length).trim() || 'status', cwd, ui, args.lean);
         continue;
       }
-      if (await runReviewCommand(line, { cwd, model, session, approval, memory, memoryEnabled: config.memory.enabled,
-        auditMemory, onUsage, write: text => ui.write(text) })) continue;
+      if (/^\/(learn|memory)( |$)/.test(line) && !enforcement.allows({
+          action: line === '/learn list' || line.startsWith('/learn history ') || line === '/memory' ? 'memory.read' : 'memory.write',
+          resource: line.startsWith('/learn') ? 'lessons' : 'kiokuko' })) {
+        ui.write('記憶へのアクセス権限がありません\n');
+        continue;
+      }
+      const reviewCommand = () => runReviewCommand(line, { cwd, model, session, approval, memory, memoryEnabled, lessonRefs, stop: enforcement.signal,
+        auditMemory, onUsage, write: text => ui.write(text) });
+      const memoryEffect = line === '/learn' || line.startsWith('/learn forget ') || line.startsWith('/memory save ');
+      if (await (memoryEffect ? enforcement.effect(enforcement.actor, 'memory.write', line, reviewCommand) : reviewCommand())) continue;
       if (line === '/usage') {
         ui.write(`\n${usageBreakdown(usageTotals)}\n\n`);
         continue;
@@ -1483,12 +1532,13 @@ export async function runChat(opts: ChatOptions): Promise<void> {
     await memory.close().catch(e => process.stderr.write(`メモリ切断失敗: ${String(e)}\n`));
     await language.close().catch(e => process.stderr.write(`言語サーバー終了失敗: ${String(e)}\n`));
   }
+  settled = !subagents.hasUnknown && !jobs.list().some(job => ['unknown','running','stopping'].includes(job.status));
   // EOF は目標達成の証拠ではない。直近の状態を維持する。
   saveWorkspaceRecord();
   ui.close();
   process.stdout.write(`セッション ${session.id} を終了しました(状態: ${session.status})\n元の作業ディレクトリで再開: modkh --resume ${session.id}\n`);
   } finally {
     try { await closeProjectMcp?.(); }
-    finally { ui.close(); }
+    finally { host?.close(settled); ui.close(); }
   }
 }

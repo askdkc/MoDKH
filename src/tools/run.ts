@@ -1,3 +1,4 @@
+import { isolatedLaunch, isolationEnabled } from '../sandbox/launch.ts';
 import fs from 'node:fs';
 import { ToolError, type Tool } from '../agent/types.ts';
 import { resolveInRoot, assertRealInRoot } from './guard.ts';
@@ -111,13 +112,16 @@ export const runCommandTool: Tool = {
       throw error;
     });
     checkStart();
+    ctx.recheck?.();
+    const start = <T>(launch: () => T) => ctx.writer ? ctx.writer.publish(launch) : launch();
     if (args.run_in_background === true) {
       // A background job has no deadline: it runs until it exits or job_kill stops it.
       if (!ctx.jobs) {
         ctx.executionRecord?.skipped('preflight_rejected');
         throw new ToolError('INVALID_ARGS', 'バックグラウンド実行が有効でない');
       }
-      const job = ctx.jobs.start(prepared, ctx.executionRecord);
+      const job = start(() => ctx.jobs!.start(prepared, ctx.executionRecord));
+      if (ctx.writer) ctx.jobs.retainWriter(job.id, ctx.writer);
       const view = await ctx.jobs.waitForStart(job.id);
       if (!view.processScope) throw new ToolError('RESULT_UNKNOWN', 'ジョブの起動を確認できません: ' + view.id);
       ctx.executionRecord?.accepted(view.id);
@@ -135,18 +139,19 @@ export const runCommandTool: Tool = {
     const promotedSignal = ctx.jobs === undefined
       ? undefined
       : new Promise<JobView>(resolve => { resolvePromoted = resolve; });
-    const shellProcess = new ShellProcess(prepared.command, prepared.cwd, {
+    const shellProcess = start(() => new ShellProcess(prepared.command, prepared.cwd, {
       shell: prepared.shell,
       executionRecord: ctx.executionRecord,
       timeoutMs,
       ...(ctx.jobs === undefined ? {} : {
         onTimeout: (process: ShellProcess) => {
           const view = ctx.jobs!.adopt(process, prepared);
+          if (ctx.writer) ctx.jobs!.retainWriter(view.id, ctx.writer);
           ctx.executionRecord?.accepted(view.id);
           resolvePromoted?.(view);
         },
       }),
-    });
+    }));
     if (ctx.signal) {
       const onAbort = () => shellProcess.stop('abort');
       if (ctx.signal.aborted) shellProcess.stop('abort');
@@ -168,6 +173,7 @@ export const runCommandTool: Tool = {
         BACKGROUND_JOB_HELP,
       ].join('\n');
     }
+    ctx.commandExit?.(outcome.result.code);
     return describeShellResult(outcome.result);
   },
 };
@@ -178,7 +184,9 @@ export async function executeAcceptance(command: string, root: string, approval:
   const { executeBounded } = await import('../lisp/runtime.ts');
   try {
     const prepared = await authorize({ command, cwd: '.', shell: 'sh' }, { root, approval, signal });
-    return await executeBounded('/bin/sh', ['-c', prepared.command], { cwd: prepared.cwd, env, inputDigest, signal, timeoutMs: 30000 });
+    const args = ['-c', prepared.command];
+    const launch = isolationEnabled() ? isolatedLaunch(root, '/bin/sh', args) : { file: '/bin/sh', args, env };
+    return await executeBounded(launch.file, launch.args, { cwd: prepared.cwd, env: launch.env, inputDigest, signal, timeoutMs: 30000 });
   } catch (e) {
     return { state: 'not-started', exitCode: null, signal: null, stdout: '', stderr: String(e), inputDigest, cleanup: 'settled' };
   }

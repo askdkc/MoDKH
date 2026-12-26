@@ -1,3 +1,5 @@
+import { isolationEnabled } from '../sandbox/launch.ts';
+import { policy } from '../policy/engine.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ToolError, type Tool, type ApprovalGate } from '../agent/types.ts';
@@ -15,7 +17,7 @@ export interface Verification {
   sourceDigests: Record<string, string>;
   change: 'changed' | 'no-change/verified' | 'no-change/unverified';
   application: 'applied' | 'not-applied' | 'stale' | 'partial';
-  isolation: 'private-snapshot-not-os-sandbox' | 'unavailable';
+  isolation: 'private-snapshot-not-os-sandbox' | 'unavailable' | 'os-sandbox';
   isolationRequirement: 'integrity-only' | 'required';
 }
 interface Snapshot { bytes: Buffer; stat: fs.Stats; file: string }
@@ -47,9 +49,12 @@ export class EditVerification {
   private targets: string[];
   private protectedPaths: string[];
   private command: string;
+  private writer?: import('../policy/control.ts').WriterLease;
   private consumed = false;
   private isolationRequirement: 'integrity-only' | 'required';
-  constructor(root: string, definition: LocalDefinition, targets: string[] | undefined, isolationRequirement: 'integrity-only' | 'required' = 'integrity-only') {
+  constructor(root: string, definition: LocalDefinition, targets: string[] | undefined, isolationRequirement: 'integrity-only' | 'required' = 'integrity-only',
+    writer?: import('../policy/control.ts').WriterLease) {
+    this.writer = writer;
     if (isolationRequirement !== 'integrity-only' && isolationRequirement !== 'required') throw new ToolError('INVALID_ARGS', 'Unknown host verification isolation policy');
     this.isolationRequirement = isolationRequirement;
     if (!definition.verificationCommand || !definition.verificationManifest || !targets?.length) throw new ToolError('NOT_EXECUTED', 'Fixed check, owner manifest and explicit targetPaths required');
@@ -121,13 +126,11 @@ export class EditVerification {
     const sourceDigests = Object.fromEntries([...this.before.keys()].filter(p => !this.protectedPaths.includes(p))
       .map(p => [p, candidates.has(p) ? sha256(candidates.get(p)!) : manifest[p]]));
     const changed = this.targets.some(p => sourceDigests[p] !== manifest[p]);
-    const result: Verification = { status: 'not-executed', output: '', manifest, sourceDigests, change: changed ? 'changed' : 'no-change/unverified', application: 'not-applied', isolation: 'private-snapshot-not-os-sandbox', isolationRequirement: this.isolationRequirement };
+    const result: Verification = { status: 'not-executed', output: '', manifest, sourceDigests, change: changed ? 'changed' : 'no-change/unverified', application: 'not-applied', isolation: isolationEnabled() ? 'os-sandbox' : 'private-snapshot-not-os-sandbox', isolationRequirement: this.isolationRequirement };
     const pristine = () => { try { return this.protectedPaths.every(p => sha256(safeSnapshot(root, p).bytes) === manifest[p]); } catch { return false; } };
     if (!this.unchanged()) return { ...result, status: 'unknown', application: 'stale', output: 'Source or verifier changed before acceptance' };
     const digest = sha256(JSON.stringify({ manifest, sourceDigests, command: this.command, isolationRequirement: this.isolationRequirement }));
-    if (this.isolationRequirement === 'required') {
-      // No reviewed OS backend currently satisfies read-only dependency closure and host secrecy.
-      // A successful capability probe alone must never authorize an unconfined fallback.
+    if (this.isolationRequirement === 'required' && !isolationEnabled()) {
       const reason = 'OS isolation required but no verified enforcement backend is available; acceptance command not executed';
       return { ...result, isolation: 'unavailable', output: reason, receipt: {
         state: 'not-started', exitCode: null, signal: null, stdout: '', stderr: reason,
@@ -148,7 +151,11 @@ export class EditVerification {
         && sha256(current.bytes) === sha256(original.bytes);
     }); } catch { return false; } };
     if (!this.unchanged() || !pristine() || !sameSources()) return { ...result, status: 'unknown', application: 'stale', output: result.output + '\nSource/verifier changed during acceptance; not applied' };
-    result.status = receipt.state === 'exited' ? receipt.exitCode === 0 ? 'passed' : 'failed' : receipt.state === 'not-started' ? 'not-executed' : 'unknown';
+    result.status = receipt.state === 'not-started' ? 'not-executed'
+      : receipt.state !== 'exited' || receipt.cleanup !== 'settled' || receipt.exitCode === null ? 'unknown'
+      : policy().decide('acceptance', 1, receipt.exitCode, 1, Number(receipt.inputDigest === digest),
+          Number(isolationEnabled()), Number(this.isolationRequirement === 'required')) ? 'passed' : 'failed';
+    if (receipt.state === 'not-started' && isolationEnabled()) result.isolation = 'unavailable';
     if (result.status !== 'passed') return result;
     signal.throwIfAborted();
     if (!changed) return { ...result, change: 'no-change/verified' };
@@ -165,7 +172,10 @@ export class EditVerification {
       try {
         const stat = fs.fstatSync(fd);
         if (stat.dev !== original.stat.dev || stat.ino !== original.stat.ino || stat.nlink !== 1 || sha256(fs.readFileSync(fd)) !== manifest[p] || fs.realpathSync(current.file) !== current.file) throw new ToolError('STALE', 'Source identity changed before apply');
-        fs.writeSync(fd, bytes, 0, bytes.length, 0); fs.ftruncateSync(fd, bytes.length); fs.fsyncSync(fd); applied++;
+        const publish = () => {
+          fs.writeSync(fd, bytes, 0, bytes.length, 0); fs.ftruncateSync(fd, bytes.length); fs.fsyncSync(fd);
+        };
+        if (this.writer) this.writer.publish(publish); else publish(); applied++;
       } finally { fs.closeSync(fd); }
       if (sha256(safeSnapshot(this.originalRoot, p).bytes) !== sourceDigests[p]) return { ...result, status: 'unknown', application: 'partial' };
     }

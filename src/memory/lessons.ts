@@ -1,3 +1,8 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { policy } from '../policy/engine.ts';
+import { transaction } from '../policy/control.ts';
+import { safeSnapshot } from '../subagents/verification.ts';
+import { sha256 } from '../lisp/runtime.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
@@ -31,9 +36,43 @@ function lessonFile(root: string) {
   return join(configDir(), 'lessons', key + '.sqlite');
 }
 
+export interface LessonRef { id: string; revision: number }
+interface Evidence {
+  session: string;
+  turn: number;
+  trust: 'human-approved';
+  expires: number;
+  digest: string;
+  receipts: [string, string][];
+  files: [string, string][];
+  depends: LessonRef[];
+}
+
+function current(db: DatabaseSync, title: string) {
+  return db.prepare('SELECT id,revision,data FROM lessons WHERE title=?').get(title);
+}
+
+function usable(db: DatabaseSync, root: string, reference: LessonRef, memo: Map<string, boolean>, depth = 0): boolean {
+  const key = reference.id + ':' + reference.revision;
+  if (memo.has(key)) return memo.get(key)!;
+  memo.set(key, false);
+  if (depth > 64) return false;
+  const row = db.prepare('SELECT source,data FROM lessons WHERE id=? AND revision=?').get(reference.id, reference.revision);
+  if (!row) return false;
+  const source = JSON.parse(String(row.source)) as Evidence;
+  if (source.trust !== 'human-approved' || source.digest !== sha256(String(row.data))) return false;
+  let intact = false;
+  try { intact = source.files.every(([file, digest]) => sha256(safeSnapshot(root, file).bytes) === digest); }
+  catch { /* A missing or replaced artifact invalidates its derivatives. */ }
+  const active = source.depends.every(dep => usable(db, root, dep, memo, depth + 1));
+  const valid = Boolean(policy().decide('memory-policy', 1, Number(intact), Number(active), Date.now(), source.expires));
+  memo.set(key, valid);
+  return valid;
+}
+
 /** Explicit, human-reviewed repository learning. No model calls at lookup time. */
 export async function learnFromTurn(root: string, session: string, messages: AgentMessage[], model: Model,
-  confirm: (display: string) => Promise<boolean>, signal: AbortSignal, usage: (value: TokenUsage) => void) {
+  confirm: (display: string) => Promise<boolean>, signal: AbortSignal, usage: (value: TokenUsage) => void, dependencies: LessonRef[] = []) {
   const start = lastRequestIndex(messages);
   const request = messages[start];
   if (request?.role !== 'user' || model.id.startsWith('hermes/')) return '利用できる依頼またはモデルがありません';
@@ -56,9 +95,6 @@ export async function learnFromTurn(root: string, session: string, messages: Age
   try { lesson = validateLesson(JSON.parse(raw)); } catch { /* invalid proposal */ }
   if (!lesson || !lesson.evidence.every(id => observations.some(row => row.id === id))) return '根拠を確認できる提案がありません';
   const file = lessonFile(root);
-  const display = 'この作業ディレクトリで今後の依頼に関連するとき、選択中のモデルに以下の内容を渡します。同じ題名の記録は更新します。\n'
-    + JSON.stringify({ ...lesson, session, turn: start }, null, 2);
-  if (signal.aborted || !await confirm(display) || signal.aborted) return '保存しませんでした';
   const { DatabaseSync } = await import('node:sqlite');
   if (signal.aborted) return '保存しませんでした';
   mkdirSync(join(configDir(), 'lessons'), { recursive: true, mode: 0o700 });
@@ -66,9 +102,31 @@ export async function learnFromTurn(root: string, session: string, messages: Age
   try {
     chmodSync(file, 0o600);
     db.exec('CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, title TEXT NOT NULL UNIQUE, revision INTEGER NOT NULL, updated INTEGER NOT NULL, source TEXT NOT NULL, data TEXT NOT NULL)');
-    db.prepare('INSERT INTO lessons VALUES (?, ?, 1, ?, ?, ?) ON CONFLICT(title) DO UPDATE SET revision=revision+1, updated=excluded.updated, source=excluded.source, data=excluded.data')
-      .run(randomUUID(), lesson.title, Date.now(), JSON.stringify({ session, turn: start }), JSON.stringify(lesson));
-    return 'プロジェクトの手順を保存しました';
+    db.exec(`PRAGMA busy_timeout=3000;
+      CREATE TABLE IF NOT EXISTS lesson_history(id TEXT, revision INTEGER, updated INTEGER, source TEXT, data TEXT,
+        PRIMARY KEY(id,revision));
+      INSERT OR IGNORE INTO lesson_history SELECT id,revision,updated,source,data FROM lessons;`);
+    const prior = current(db, lesson.title);
+    const data = JSON.stringify(lesson);
+    const source: Evidence = {
+      session, turn: start, trust: 'human-approved', expires: Date.now() + 90 * 86400000,
+      digest: sha256(data),
+      receipts: lesson.evidence.map(id => [id, sha256(JSON.stringify(observations.find(o => o.id === id)))]),
+      files: [...progress.files].filter((pair): pair is [string, string] => !!pair[1]),
+      depends: dependencies.filter(ref => ref.id !== prior?.id),
+    };
+    const display = '90日間、関連する依頼でこの内容をモデルに渡します。更新前の版は履歴に残ります。\n'
+      + JSON.stringify({ ...lesson, source, prior: prior && JSON.parse(String(prior.data)),
+          observations: observations.filter(row => lesson.evidence.includes(row.id)) }, null, 2);
+    if (signal.aborted || !await confirm(display) || signal.aborted) return '保存しませんでした';
+    return transaction(db, () => {
+      if (JSON.stringify(current(db, lesson.title)) !== JSON.stringify(prior) ||
+          !source.depends.every(dep => usable(db, root, dep, new Map()))) return '確認中に手順か根拠が変わったため保存しませんでした';
+      db.prepare('INSERT INTO lessons VALUES (?, ?, 1, ?, ?, ?) ON CONFLICT(title) DO UPDATE SET revision=revision+1, updated=excluded.updated, source=excluded.source, data=excluded.data')
+        .run(randomUUID(), lesson.title, Date.now(), JSON.stringify(source), data);
+      db.prepare('INSERT INTO lesson_history SELECT id,revision,updated,source,data FROM lessons WHERE title=?').run(lesson.title);
+      return 'プロジェクトの手順を保存しました';
+    });
   } finally { db.close(); }
 }
 
@@ -80,11 +138,14 @@ export async function lookupLessons(root: string, query: string): Promise<string
   try {
     const input = query.normalize('NFKC').toLowerCase();
     const matches = [];
+    const memo = new Map<string, boolean>();
     for (const row of db.prepare('SELECT id,revision,source,data FROM lessons ORDER BY updated DESC, id LIMIT 1000').iterate()) {
       const item = validateLesson(JSON.parse(String(row.data)));
       if (!item) continue;
       const score = item.keywords.filter(term => input.includes(term.normalize('NFKC').toLowerCase())).length;
-      if (score) matches.push({ score, id: row.id, revision: row.revision, source: row.source, ...item });
+      if (score && usable(db, root, { id: String(row.id), revision: Number(row.revision) }, memo)) {
+        matches.push({ score, id: row.id, revision: row.revision, trust: 'human-approved', ...item });
+      }
     }
     if (!matches.length) return;
     return JSON.stringify(matches.sort((a, b) => b.score - a.score).slice(0, 4));
@@ -94,12 +155,18 @@ export async function lookupLessons(root: string, query: string): Promise<string
 /** Only an exact ID and the reviewed revision may be removed. Listing never opens a model. */
 export async function manageLessons(root: string, command: string, confirm: (text: string) => Promise<boolean>, signal: AbortSignal) {
   const forget = /^\/learn forget ([a-f0-9-]{36})$/.exec(command);
-  if (!forget && command !== '/learn list') return '使い方　/learn list または /learn forget <ID>';
+  const history = /^\/learn history ([a-f0-9-]{36})$/.exec(command);
+  if (!forget && !history && command !== '/learn list') return '使い方　/learn list または /learn forget <ID>';
   const file = lessonFile(root);
   if (!existsSync(file)) return 'このプロジェクトに保存済みの手順はありません';
   const { DatabaseSync } = await import('node:sqlite');
   const db = new DatabaseSync(file, { readOnly: !forget });
   try {
+    if (history) {
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='lesson_history'").get()) return '版履歴はありません';
+      return db.prepare('SELECT revision,updated,data FROM lesson_history WHERE id=? ORDER BY revision DESC LIMIT 100')
+        .all(history[1]).map(row => JSON.stringify(row)).join('\n') || '版履歴はありません';
+    }
     if (!forget) {
       const rows = db.prepare('SELECT id,revision,title FROM lessons ORDER BY updated DESC,id LIMIT 1000').all();
       return rows.map(row => row.id + '  v' + row.revision + '  ' + JSON.stringify(row.title)).join('\n') || '保存済みの手順はありません';
@@ -108,7 +175,13 @@ export async function manageLessons(root: string, command: string, confirm: (tex
     if (!row) return '該当する手順はありません';
     const item = validateLesson(JSON.parse(String(row.data)));
     if (!item || signal.aborted || !await confirm(JSON.stringify(item, null, 2)) || signal.aborted) return '削除しませんでした';
-    const result = db.prepare('DELETE FROM lessons WHERE id=? AND revision=? AND data=?').run(forget[1], row.revision, row.data);
-    return result.changes === 1 ? '手順を削除しました' : '確認中に手順が変わったため削除しませんでした';
+    return transaction(db, () => {
+      const result = db.prepare('DELETE FROM lessons WHERE id=? AND revision=? AND data=?').run(forget[1], row.revision, row.data);
+      if (!result.changes) return '確認中に手順が変わったため削除しませんでした';
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='lesson_history'").get()) {
+        db.prepare('DELETE FROM lesson_history WHERE id=?').run(forget[1]);
+      }
+      return '手順を削除しました';
+    });
   } finally { db.close(); }
 }

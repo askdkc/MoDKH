@@ -15,6 +15,11 @@ interface Scan { skipped: number; mode: string }
 /** Git owns ignore semantics; no handwritten approximation of .gitignore. No hooks or optional index writes. */
 function* candidates(root: string, start: string, scan: Scan): Generator<string> {
   const relative = path.relative(root, start);
+  if (process.env.MODKH_POLICY !== undefined) {
+    scan.mode = '保護モード: 外部 Git コマンドは無効';
+    yield* walk(start, scan);
+    return;
+  }
   let listing: string | undefined;
   try {
     listing = execFileSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', root,

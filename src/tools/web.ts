@@ -227,6 +227,8 @@ export function createFetchUrlTool(options: WebOptions = {}): Tool {
       const hops: string[] = [];
       for (let hop = 0; ; hop++) {
         await approveFetch(ctx, url, hop === 0 ? '外部URLの取得' : `転送 ${hop} 回目の取得先`, `本文上限 ${maxBytes} バイト / 通信時間の上限 ${timeoutMs}ms（承認待ちを除く）`);
+        ctx.allowOrigin?.(url.origin);
+        ctx.recheck?.();
         const started = performance.now();
         const { signal, timedOut } = signalFor(ctx, Math.ceil(remainingMs));
         let response: Response;

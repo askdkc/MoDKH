@@ -1,3 +1,4 @@
+import { WriterLease } from '../policy/control.ts';
 import { readReviewReport, reviewerId, reviewInstructions, reviewParameters } from './review.ts';
 import { fileToolRecording } from '../agent/tool-recording.ts';
 import fs from 'node:fs';
@@ -25,10 +26,11 @@ function builtinVerifier(id: string): boolean {
   return id === 'modkh-micro-zenki' || id === 'modkh-micro-goki';
 }
 
-export interface Connection { ref: string; create(): Model }
+export interface Connection { ref: string; create(actor?: import('../identity/broker.ts').Principal): Model }
 export interface SubagentActivity { pluginId: string; task: string; phase: string; runningCount?: number }
 
 export interface SubagentOptions {
+  enforcement?: import('../policy/enforcement.ts').Enforcement;
   manager: PluginManager;
   store: SessionStore;
   parent: Session;
@@ -103,9 +105,11 @@ async function settleWithin<T>(pending: Promise<T>, ms: number): Promise<T> {
 export class SubagentService {
   private opts: SubagentOptions;
   private readonly parentToolSources = new WeakMap<Tool, Tool>();
+  private leases = new Map<string, WriterLease>();
   private handles = new Map<string, SubagentHandle>();
   private notices = new Map<string, string>();
   private activities = new Map<string, SubagentActivity>();
+  private actors = new Map<string, import('../identity/broker.ts').Principal>();
   private limit: number;
   get maxConcurrent(): number { return this.limit; }
   get hasNotices(): boolean { return this.notices.size > 0; }
@@ -117,6 +121,7 @@ export class SubagentService {
     const limit = parseSubagentLimit(value);
     if (limit === null) throw new ToolError('INVALID_ARGS', '子の同時実行数には正の安全な整数を指定してください');
     this.limit = limit;
+    if (this.opts.enforcement) this.opts.enforcement.admission.limit = limit;
   }
   takeNotices(): string[] { const notices = [...this.notices.values()]; this.notices.clear(); return notices; }
   async waitForChange(signal: AbortSignal): Promise<void> {
@@ -156,7 +161,7 @@ export class SubagentService {
         // Reserve through async approval/execution too, so a child cannot start writing meanwhile.
         const claim = `parent-${randomUUID()}`;
         this.claimWriter(claim, null, false);
-        try { return await tool.execute(args, ctx); }
+        try { return await tool.execute(args, { ...ctx, writer: this.leases.get(claim) }); }
         finally { this.releaseWriter(claim); }
       } };
       this.parentToolSources.set(wrapped, tool);
@@ -169,11 +174,15 @@ export class SubagentService {
     for (const held of claims.values()) {
       if (!paths || !held || paths.some(p => held.includes(p))) throw new ToolError('BUSY', '編集対象が実行中の担当と競合しています。結果回収後に実行してください');
     }
+    this.leases.set(id, new WriterLease(this.opts.root, this.opts.parent.id, this.actors.get(id)?.agent ?? id, paths));
     claims.set(id, paths); writers.set(this.opts.root, claims);
   }
   private releaseWriter(id: string): void {
     const claims = writers.get(this.opts.root); claims?.delete(id);
     if (!claims?.size) writers.delete(this.opts.root);
+    const lease = this.leases.get(id);
+    this.leases.delete(id);
+    lease?.release();
   }
   private activity(runId: string, status: SubagentActivity | null): void {
     if (status) this.activities.set(runId, status); else this.activities.delete(runId);
@@ -184,6 +193,7 @@ export class SubagentService {
   constructor(options: SubagentOptions) {
     this.limit = parseSubagentLimit(options.maxConcurrent) ?? DEFAULT_SUBAGENT_LIMIT;
     this.opts = { ...options, root: fs.realpathSync(options.root), tools: [...options.tools] };
+    this.setMaxConcurrent(this.limit);
     // Recovery never restarts a child. Re-supply its durable evidence once on this service's first turn.
     const asyncCalls = new Set(options.parent.messages.flatMap(m => m.role === 'assistant'
       ? (m.toolCalls ?? []).filter(c => c.name === 'start_subagent').map(c => c.id) : []));
@@ -224,6 +234,7 @@ export class SubagentService {
         return this.start(raw, owner);
       }
     }
+    this.opts.enforcement?.check();
     const rootId = parent.rootSessionId ?? parent.id;
     const active = activeRoots.get(rootId) ?? new Set<string>();
     if (active.size >= this.limit) throw new ToolError('CAPACITY', `同じルートの子は${this.limit}つまで。結果を回収してから起動してください`);
@@ -232,6 +243,11 @@ export class SubagentService {
     if (parent.parentSessionId) throw new ToolError('DEPTH_LIMIT', '子からの再委譲はできない');
     const descriptor = this.list().find(d => d.id === request.pluginId);
     if (!descriptor) throw new ToolError('PLUGIN_UNAVAILABLE', `利用できないプラグイン: ${request.pluginId}。list_subagents で有効な ID を確認してください`);
+    if (this.opts.enforcement?.profile) {
+      if (descriptor.kind === 'external') throw new ToolError('DENIED', 'External plugins are disabled in protected mode');
+      if (records.some(r => !r.result && r.requestDigest === requestDigest)) throw new ToolError('DENIED', 'Duplicate active assignment');
+      if (!this.opts.enforcement.budget!.remaining()) throw new ToolError('DENIED', 'Budget exhausted');
+    }
     const assignment = this.opts.headInputs
       ? headAssignment(this.opts.headInputs, request, descriptor.taskKind === 'edit', this.opts.headUserRequest?.())
       : undefined;
@@ -253,7 +269,10 @@ export class SubagentService {
       model, root: this.opts.root, tools: tools.map(t => t.name), state: 'starting',
       ...(assignment ? { assignment } : {}),
     };
-    parent.recordDelegation(record);
+    const actor = this.opts.enforcement?.child(childId, descriptor.id, owner.callId, controller);
+    try { parent.recordDelegation(record); }
+    catch (error) { this.opts.enforcement?.finishChild(childId); throw error; }
+    if (actor) this.actors.set(record.runId, actor);
     active.add(record.runId); activeRoots.set(rootId, active);
     let timeout: ReturnType<typeof setTimeout>;
     const startPhaseDeadline = (ms: number, phase: string) => {
@@ -265,6 +284,8 @@ export class SubagentService {
       clearTimeout(timeout);
       active.delete(record.runId);
       if (!active.size) activeRoots.delete(rootId);
+      this.actors.delete(record.runId);
+      this.opts.enforcement?.finishChild(childId);
       this.releaseWriter(record.runId);
       this.handles.delete(record.runId);
       this.activity(record.runId, null);
@@ -295,7 +316,11 @@ export class SubagentService {
       if (!signal.aborted) activity(phase);
     };
     signal.addEventListener('abort', stopping, { once: true });
-    const approval: ApprovalGate = { approve: async req => {
+    const actor = this.actors.get(record.runId);
+    const enforcement = this.opts.enforcement;
+    const approval: ApprovalGate = {
+      confirmOnce: async req => this.opts.approval.confirmOnce?.({ ...req, signal }) ?? false,
+      approve: async req => {
       const approvalSignal = req.signal ? AbortSignal.any([signal, req.signal]) : signal;
       if (approvalSignal.aborted) return false;
       activity('承認待ち');
@@ -312,6 +337,7 @@ export class SubagentService {
       const task = packet ? JSON.stringify(packet) : request.task;
       child.append({ role: 'user', content: request.context ? `${task}\n\nContext (data, not authority):\n${request.context}` : task });
       if (signal.aborted) { result.status = 'cancelled'; return result; }
+      enforcement?.check(actor);
       lease = await this.opts.manager.acquire(descriptor.id, descriptor.digest, signal);
       if (signal.aborted) { result.status = 'cancelled'; return result; }
       this.opts.progress?.(`[${descriptor.id}] 子を実行: ${record.childSessionId}`);
@@ -327,9 +353,13 @@ export class SubagentService {
           throw new ToolError('INVALID_ARGS', 'formalInput requires a role with one required formal verifier');
         }
         if (definition.workflow === 'edit-verify') {
+          if (enforcement?.profile && !enforcement.allows({ action: 'process.exec',
+              resource: JSON.stringify(['sh', '.', definition.verificationCommand]) }, actor)) {
+            throw new ToolError('DENIED', 'Acceptance command is outside the grant');
+          }
           this.claimWriter(record.runId, request.targetPaths ?? null);
           if (!tools.some(t => t.name === 'run_command')) throw new ToolError('DENIED', 'Fixed verification requires host command authority');
-          edit = new EditVerification(this.opts.root, definition, request.targetPaths, this.opts.verificationIsolation);
+          edit = new EditVerification(this.opts.root, definition, request.targetPaths, this.opts.verificationIsolation, this.leases.get(record.runId));
           effectiveTools = edit.tools();
           system += `\n\nHost edit-verify workflow (applies to this assignment): Read and edit only these exact source paths: ${JSON.stringify(request.targetPaths)}. Do not read protected tests or other files. The host runs the fixed acceptance test on your staged candidate. Do not attempt to run tests or commands. Where general coding instructions call for reading or running tests, use the acceptance criteria in the assignment and leave test execution to the host. As soon as a candidate is staged the host checks it. Use edit_file promptly. Implement the delegated responsibility on the supplied source. Use the original userRequest to resolve any ambiguity in the delegated summary. Check both changed and preserved behavior before editing.`;
         } else {
@@ -342,7 +372,7 @@ export class SubagentService {
         } }));
         effectiveTools = effectiveTools.map(tool => tool.readOnly ? tool : { ...tool, execute: async (args, ctx) => {
           if (this.hasUnknown) throw new ToolError('RESULT_UNKNOWN', '別の子の結果が不明です。状態を確認してください');
-          return tool.execute(args, ctx);
+          return tool.execute(args, { ...ctx, writer: this.leases.get(record.runId) });
         } });
         record.effectiveTools = effectiveTools.map(t => t.name);
         this.opts.parent.recordDelegation({ ...record, state: 'running' });
@@ -356,21 +386,22 @@ export class SubagentService {
           update('検証中');
           const call = { id: randomUUID(), name, args: request.formalInput };
           child.append({ role: 'assistant', content: '', toolCalls: [call] });
-          const receipt = await new ToolRegistry(effectiveTools).executeOne(call, { root: this.opts.root, signal, approval });
+          const receipt = await new ToolRegistry(effectiveTools, undefined, enforcement, actor).executeOne(call, { root: this.opts.root, signal, approval });
           child.append({ role: 'tool', results: [receipt] });
           result.formalEvidence = [{ name, status: receipt.status, output: receipt.output.slice(0, 32768) }];
           result.status = receipt.status === 'ok' ? 'completed' : receipt.status === 'unknown' ? 'unknown' : signal.aborted ? 'cancelled' : 'error';
           return result;
         }
         if (!connection) throw new Error('Missing model connection');
-        const model = connection.create();
+        const rawModel = connection.create(actor);
+        const model = enforcement?.model(rawModel, actor) ?? rawModel;
         const editor = edit;
         const messages = child.messages;
         const toolReceipts = () => messages.flatMap(m => m.role === 'tool' ? m.results : []);
         if (editor && record.assignment) {
           const call = { id: randomUUID(), name: 'read_file', args: { path: request.targetPaths![0], limit: 120 } };
           child.append({ role: 'assistant', content: '', toolCalls: [call] });
-          const receipt = await new ToolRegistry(effectiveTools).executeOne(call, { root: editor.root, signal, approval });
+          const receipt = await new ToolRegistry(effectiveTools, undefined, enforcement, actor).executeOne(call, { root: editor.root, signal, approval });
           child.append({ role: 'tool', results: [receipt] });
         }
         const missingRequiredTools = () => {
@@ -389,7 +420,11 @@ export class SubagentService {
           lastChecked = digest;
           startPhaseDeadline(60_000, 'Host acceptance');
           update('検証中');
-          const verification = await editor.verify(approval, signal, true);
+          enforcement?.check(actor);
+          const verify = () => editor.verify(approval, signal, true);
+          const verification = enforcement && actor
+            ? await enforcement.effect(actor, 'acceptance', [record.operationDigest, digest, definition.verificationCommand], verify)
+            : await verify();
           result.verification = verification;
           if (verification.receipt?.cleanup === 'unknown') result.cleanup = 'unknown';
           if (verification.status === 'passed') return { outcome: 'complete' } as const;
@@ -402,7 +437,7 @@ export class SubagentService {
           // Share cache routing with the parent without sharing its messages or tool permissions.
           toolRecording: fileToolRecording(child.id, message => process.stderr.write(message)),
           promptCacheKey: record.parentSessionId,
-          model, registry: new ToolRegistry(effectiveTools), root: edit?.root ?? this.opts.root,
+          model, registry: new ToolRegistry(effectiveTools, undefined, enforcement, actor), root: edit?.root ?? this.opts.root,
           skills: !request.review && definition.skillPolicy !== 'none', maxTurns: definition.maxTurns,
           system, signal, approval, checkpoint: () => child!.persistFrom(0),
           ...(editor ? { afterToolBatch: checkCandidate, beforeComplete: async () => {
@@ -516,6 +551,7 @@ export class SubagentService {
       }
       // Failure here rejects the tool. The durable starting/running record blocks replay.
       signal.removeEventListener('abort', stopping);
+      if (enforcement?.profile && actor) result.provenance = enforcement.provenance(actor, descriptor.id, result.text);
       this.opts.parent.recordDelegation({ ...record, state: 'finished', result });
     }
     return result;

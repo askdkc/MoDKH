@@ -1,0 +1,61 @@
+name: Control policy
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - uses: actions/checkout@v4
+        with:
+          repository: askdkc/lispect
+          ref: e7605955818fc5212b54507162008a8596f2dee4
+          path: .compiler
+          persist-credentials: false
+      - run: brew install z3 coreutils
+      - run: make -C .compiler bootstrap
+      - run: npm ci --ignore-scripts
+      - run: npm run build:stateright
+      - name: Check the reviewed rules and exercise the native binaries
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          MODKH_OS_TEST: '1'
+        run: |
+          set -euo pipefail
+          export PATH="$(brew --prefix coreutils)/libexec/gnubin:$PATH"
+          export LISPECT="$PWD/.compiler/target/arm64/lispect"
+          export MODKH_POLICY_DIR="$RUNNER_TEMP/policies"
+          if [[ "$BASE" =~ ^[0-9a-f]{40}$ && "$BASE" != 0000000000000000000000000000000000000000 ]]; then
+            git cat-file -e "$BASE^{commit}"
+            if git cat-file -e "$BASE:native/lispect/authorization.lisp" 2>/dev/null; then
+              export REVIEWED_COMMIT="$BASE"
+              git show "$BASE:scripts/build-policies.mjs" > "$RUNNER_TEMP/build-policies.mjs"
+              node "$RUNNER_TEMP/build-policies.mjs" --regression
+            else
+              npm run build:policies
+            fi
+          else
+            npm run build:policies
+          fi
+          node --test test/policy*.test.ts
+  queue:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          sh scripts/test-policy-postgres.sh

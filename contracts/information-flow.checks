@@ -1,0 +1,5 @@
+(theorem information-flow-contract)
+(case input-0 ("3" "2") "2\n")
+(case input-1 ("0" "3") "0\n")
+(case input-2 ("1" "4") "0\n")
+(mutant bypass information-flow 1 information-flow-contract)

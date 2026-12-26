@@ -19,6 +19,7 @@ export interface ToolResult {
   output: string;
   /** SHA-256 of the UTF-8 bytes committed by a native file write. Absent in older journals. */
   fileDigest?: string;
+  provenance?: { session: string; agent: string; source: string; trust: number; digest: string; traceId: string };
   image?: ImageAttachment;
 }
 
@@ -50,6 +51,10 @@ export interface ApprovalGate {
 }
 
 export interface ToolContext {
+  writer?: import('../policy/control.ts').WriterLease;
+  recheck?(): void;
+  commandExit?(code: number | null): void;
+  allowOrigin?(origin: string): void;
   /** 作業ルート(絶対パス)。すべてのファイル操作とコマンド cwd をここに制限する。 */
   root: string;
   approval: ApprovalGate;

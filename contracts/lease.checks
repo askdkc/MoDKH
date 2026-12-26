@@ -1,0 +1,6 @@
+(theorem lease-contract)
+(case input-0 ("1" "7" "7" "2" "3") "1\n")
+(case input-1 ("0" "7" "7" "2" "3") "0\n")
+(case input-2 ("1" "6" "7" "2" "3") "0\n")
+(case input-3 ("1" "7" "7" "3" "3") "0\n")
+(mutant bypass lease 1 lease-contract)
