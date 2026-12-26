@@ -1,4 +1,4 @@
-import { availableParallelism, freemem, loadavg } from 'node:os';
+import os from 'node:os';
 import type { DatabaseSync } from 'node:sqlite';
 import { ToolError, type Model, type ModelRequest, type TokenUsage } from '../agent/types.ts';
 import { transaction } from '../policy/control.ts';
@@ -15,8 +15,8 @@ export class Admission {
   limit = 2;
   get counts() { return { computing: this.busy, waiting: this.pending.length }; }
   capacity() {
-    const memory = Math.floor(freemem() / (256 * 1024 * 1024));
-    const cpu = Math.max(1, availableParallelism() - Math.floor(loadavg()[0]));
+    const memory = Math.floor(os.freemem() / (256 * 1024 * 1024));
+    const cpu = Math.max(1, os.availableParallelism() - Math.floor(os.loadavg()[0]));
     const provider = this.cooldown > Date.now() ? 0 : this.latency > 15000 ? Math.max(1, Math.floor(this.limit / 2)) : this.limit;
     return policy().decide('scheduler', this.limit, memory, provider, cpu);
   }

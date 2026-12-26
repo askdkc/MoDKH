@@ -214,7 +214,11 @@ test('admission prioritizes the parent, releases slots, charges usage and keeps 
   const host = new Enforcement(root, 'budget');
   t.after(() => host.close(true));
   const admission = new Admission();
-  admission.capacity = () => 1;
+  let freeMiB = 255;
+  t.mock.method(os, 'freemem', () => freeMiB * 1024 * 1024);
+  assert.equal(admission.capacity(), 0);
+  freeMiB = 256;
+  assert.equal(admission.capacity(), 1);
   const signal = new AbortController().signal;
   const release = await admission.acquire(1,signal);
   const order: string[] = [];
@@ -258,6 +262,8 @@ test('invalidating a reviewed lesson also excludes transitive derivatives', asyn
 });
 
 test('a durable agent step uses only its scoped key and checkpoints the actual model transcript', async t => {
+  // Reserve one inference slot independently of the runner's current memory pressure.
+  t.mock.method(os, 'freemem', () => 256 * 1024 * 1024);
   const {queueCommand} = await import('../src/scheduler/worker.ts');
   const {SessionStore} = await import('../src/session/store.ts');
   const {base,root} = fixture(t);
