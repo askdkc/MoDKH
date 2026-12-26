@@ -2,10 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { execFile, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { sha256 } from '../src/lisp/runtime.ts';
 import { Control } from '../src/policy/control.ts';
 import { RunQueue } from '../src/scheduler/queue.ts';
 
@@ -39,11 +40,15 @@ test('SQLite queue fences takeover, reconciles uncertain effects and drains', t 
   assert.equal(a.halt().status, 'draining');
   assert.throws(() => b.restart());
   assert.throws(() => b.submit('stopped', plan, 1));
-  assert.throws(() => b.reconcile('low', plan, 'wrong', 'no-effect'));
-  assert.equal(b.reconcile('low', plan, 'low/0/' + lost.owner, 'no-effect').phase, 'retryable');
+  assert.throws(() => b.reconcile('low', plan, 'wrong', 'no-effect', 1));
+  const retried = b.reconcile('low', plan, 'low/0/' + lost.owner, 'no-effect', 1);
+  assert.equal(retried.phase, 'retryable');
+  assert.equal(retried.step, 0);
   assert.equal(b.restart().status, 'running');
   a.resume('low');
   const retry = a.claim(plan)!;
+  assert.equal(retry.step, lost.step);
+  assert.notEqual(retry.owner, lost.owner);
   assert.equal(b.halt().status, 'draining');
   assert.equal(a.renew(retry), false);
   assert.throws(() => a.finish(retry, 'completed', 'too late'));
@@ -51,10 +56,103 @@ test('SQLite queue fences takeover, reconciles uncertain effects and drains', t 
   assert.equal(b.status().status, 'stopped');
 });
 
-test('concurrent local processes can claim a persisted SQLite job only once', async t => {
+test('reconciliation advances only confirmed checkpoints and completes only at the last step', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const queue = new RunQueue(db);
+  const plan = 'c'.repeat(64);
+  queue.submit('check', plan, 0);
+  const first = queue.claim(plan)!;
+  assert.equal(queue.finish(first, 'suspended', 'first receipt').step, 1);
+  queue.resume(first.id);
+  const second = queue.claim(plan)!;
+  db.exec("UPDATE modkh_queue SET expires=unixepoch() WHERE id='check'");
+  const [unknown] = queue.recover();
+  const key = `${second.id}/${second.step}/${second.owner}`;
+  assert.equal(unknown.phase, 'unknown');
+  assert.equal(unknown.step, 1);
+  assert.throws(() => queue.resume(second.id), /Not resumable/);
+  assert.throws(() => queue.reconcile(second.id, 'b'.repeat(64), key, 'completed', 3), /key mismatch/);
+  assert.throws(() => queue.reconcile(second.id, plan, `${second.id}/0/${second.owner}`, 'completed', 3), /key mismatch/);
+  assert.throws(() => queue.reconcile(second.id, plan, key, 'retryable', 3), /Expected observed outcome/);
+  assert.throws(() => queue.reconcile(second.id, plan, key, 'completed', 1), /Invalid checkpoint/);
+  assert.deepEqual(queue.list(), [unknown]);
+
+  const checkpoint = queue.reconcile(second.id, plan, key, 'completed', 3);
+  assert.equal(checkpoint.phase, 'suspended');
+  assert.equal(checkpoint.step, 2);
+  assert.equal(checkpoint.result, 'operator:completed');
+  assert.equal(checkpoint.expires, 0);
+  assert.equal(queue.claim(plan), undefined);
+  assert.throws(() => queue.reconcile(second.id, plan, key, 'completed', 3), /key mismatch/);
+  queue.resume(second.id);
+  const last = queue.claim(plan)!;
+  assert.equal(last.step, 2);
+  assert.notEqual(last.owner, second.owner);
+  assert.throws(() => queue.finish(second, 'completed', 'stale'), /lease/);
+
+  queue.finish(last, 'unknown', 'unconfirmed');
+  // Older versions could persist this intermediate phase before recording the outcome.
+  db.exec("UPDATE modkh_queue SET phase='reconciling' WHERE id='check'");
+  const lastKey = `${last.id}/${last.step}/${last.owner}`;
+  assert.throws(() => queue.reconcile(last.id, plan, key, 'completed', 3), /key mismatch/);
+  const completed = queue.reconcile(last.id, plan, lastKey, 'completed', 3);
+  assert.equal(completed.phase, 'completed');
+  assert.equal(completed.step, 3);
+  assert.throws(() => queue.reconcile(last.id, plan, lastKey, 'completed', 3), /key mismatch/);
+  assert.throws(() => queue.resume(last.id), /Not resumable/);
+  assert.equal(queue.claim(plan), undefined);
+});
+
+test('confirming an unknown single-step job records one completed step', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const queue = new RunQueue(db);
+  const plan = 'e'.repeat(64);
+  queue.submit('single', plan, 0);
+  const job = queue.claim(plan)!;
+  const unknown = queue.finish(job, 'unknown', 'unconfirmed');
+  assert.equal(unknown.step, 0);
+  const completed = queue.reconcile(job.id, plan, `${job.id}/0/${job.owner}`, 'completed', 1);
+  assert.equal(completed.phase, 'completed');
+  assert.equal(completed.step, 1);
+});
+
+test('no-effect retries the same checkpoint and failed reconciliation ends the job', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const queue = new RunQueue(db);
+  const plan = 'f'.repeat(64);
+  queue.submit('check', plan, 0);
+  queue.finish(queue.claim(plan)!, 'suspended', 'confirmed');
+  queue.resume('check');
+  const job = queue.claim(plan)!;
+  queue.finish(job, 'unknown', 'unconfirmed');
+  const key = `${job.id}/${job.step}/${job.owner}`;
+  const retryable = queue.reconcile(job.id, plan, key, 'no-effect', 3);
+  assert.equal(retryable.phase, 'retryable');
+  assert.equal(retryable.step, 1);
+  queue.resume(job.id);
+  const retry = queue.claim(plan)!;
+  assert.equal(retry.step, 1);
+  assert.notEqual(retry.owner, job.owner);
+  queue.finish(retry, 'unknown', 'unconfirmed');
+  assert.throws(() => queue.reconcile(job.id, plan, key, 'completed', 3), /key mismatch/);
+  const failed = queue.reconcile(retry.id, plan, `${retry.id}/${retry.step}/${retry.owner}`, 'failed', 3);
+  assert.equal(failed.phase, 'failed');
+  assert.equal(failed.step, 1);
+  assert.equal(failed.result, 'operator:failed');
+  assert.throws(() => queue.resume(job.id), /Not resumable/);
+  assert.equal(queue.claim(plan), undefined);
+});
+
+test('concurrent local processes claim and reconcile a persisted SQLite attempt only once', async t => {
   const home = mkdtempSync(join(tmpdir(), 'modkh-queue-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const plan = 'd'.repeat(64);
+  const contents = JSON.stringify(['printf first', 'printf second']);
+  const plan = sha256(contents);
+  const planFile = join(home, 'plan.json');
+  writeFileSync(planFile, contents);
   const control = new Control(home);
   try { new RunQueue(control.db).submit('race', plan, 50); }
   finally { control.db.close(); }
@@ -71,11 +169,32 @@ test('concurrent local processes can claim a persisted SQLite job only once', as
   }));
   const winners = workers.filter(Boolean);
   assert.equal(winners.length, 1);
-  assert.equal(winners[0].id, 'race');
+  const [job] = winners;
+  assert.equal(job.id, 'race');
   const reopened = new Control(home);
   try {
     const queue = new RunQueue(reopened.db);
-    assert.equal(queue.finish(winners[0], 'completed', 'confirmed').phase, 'completed');
+    reopened.db.exec("UPDATE modkh_queue SET expires=0 WHERE id='race'");
+    const key = `${job.id}/${job.step}/${job.owner}`;
+    const args = ['src/index.ts', 'queue', 'reconcile', '--id', job.id, '--plan', planFile, '--key', key, '--outcome', 'completed'];
+    const outcomes = await Promise.allSettled(Array.from({ length: 4 }, () => execute(process.execPath, args, {
+      env: { ...process.env, MODKH_HOME: home }, timeout: 15000,
+    })));
+    const confirmed = outcomes.flatMap(outcome => {
+      if (outcome.status === 'fulfilled') return [JSON.parse(outcome.value.stdout)];
+      assert.equal(outcome.reason.code, 1);
+      assert.match(outcome.reason.stderr, /Reconciliation key mismatch|Concurrent reconciliation/);
+      return [];
+    });
+    assert.equal(confirmed.length, 1);
+    assert.equal(confirmed[0].phase, 'suspended');
+    assert.equal(confirmed[0].step, 1);
+    assert.equal(queue.resume(job.id).step, 1);
+    const next = queue.claim(plan)!;
+    assert.equal(next.step, 1);
+    const done = queue.finish(next, 'completed', 'confirmed');
+    assert.equal(done.phase, 'completed');
+    assert.equal(done.step, 2);
   } finally { reopened.db.close(); }
 });
 

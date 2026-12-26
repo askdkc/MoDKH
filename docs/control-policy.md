@@ -126,14 +126,14 @@ modkh queue status
 
 `queue cancel --id ID` は個別のジョブを停止します。`queue stop` と `queue restart` はローカルキュー全体を対象にします。チャットも含めて停止する場合は `control stop` を使います。
 
-期限切れの実行は次のキューアクセスで `unknown` に移ります。外部状態を人が確認してから、`queue status` の id、step、owner を用いて照合します。
+期限切れの実行は次のキューアクセスで `unknown` に移ります。元のワーカーや子プロセスが操作を続けていないことと外部状態を確認してから、`queue status` の id、step、owner と、投入時と同じ計画ファイルを用いて照合します。
 
 ```sh
-modkh queue reconcile --id ID --plan FILE --key ID/STEP/OWNER --outcome no-effect
+modkh queue reconcile --id ID --plan FILE --key ID/STEP/OWNER --outcome completed
 modkh queue resume --id ID
 ```
 
-結果は `completed`、`failed`、`no-effect` のいずれかです。副作用がないと確認できた場合に限り再開できます。外部サービスの冪等性や exactly-once 実行を保証する仕組みではありません。
+`completed` は照合した工程の成功を確定し、`step` を 1 進めます。残りの工程があれば `suspended` になり、`resume` 後の `work` は次の工程を実行します。最終工程ならジョブも `completed` になります。`failed` はその工程でジョブを終了します。副作用がなかったと確認できた場合は `no-effect` を指定し、`resume` 後の `work` で同じ工程を再試行できます。外部サービスの冪等性や exactly-once 実行を保証する仕組みではありません。
 
 ## 検証方法と運用上の限界
 

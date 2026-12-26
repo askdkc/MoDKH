@@ -45,6 +45,9 @@ test('policy ABI: stale grant, unknown input, stop, budget, scheduler and recove
   assert.equal(engine.decide('scheduler', 12, 7, 3, 4), 3);
   assert.equal(engine.decide('budget', 1, 0, 1), 0);
   assert.equal(engine.decide('lifecycle', 7, 1), 0);
+  for (const next of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]) {
+    assert.equal(engine.decide('lifecycle', 8, next), Number([3, 4, 5, 9].includes(next)));
+  }
   assert.equal(engine.decide('recovery', 8, 1, 0, 1), 0);
   assert.equal(engine.decide('emergency-stop', 3, 4, 1, 0), 0);
   assert.equal(engine.decide('acceptance', 1, 0, 1, 1, 0, 1), 0);
@@ -151,7 +154,7 @@ test('OS sandbox exposes input but denies writes, host data and outbound sockets
   assert.match(r.stdout, /EPERM|EACCES|ENETUNREACH|ECONNREFUSED/);
 });
 
-test('isolated worker executes a checkpoint once and hands off to another process', {skip: !process.env.MODKH_OS_TEST}, t => {
+test('isolated worker hands off both saved and reconciled checkpoints without replay', {skip: !process.env.MODKH_OS_TEST}, t => {
   const {base, root} = fixture(t);
   const commands = ['test -f input', 'test ! -f missing'];
   fs.writeFileSync(path.join(root, 'input'), 'ready');
@@ -164,9 +167,11 @@ test('isolated worker executes a checkpoint once and hands off to another proces
     ...commands.map(command => ({ action:'process.exec', resource:JSON.stringify(['sh','.',command]), effect:'allow' })),
   ];
   fs.writeFileSync(process.env.MODKH_POLICY!, JSON.stringify(profile));
-  const cli = (action: string) => {
-    const result = spawnSync(process.execPath, ['src/index.ts','queue',action,'--cwd',root,'--id','check','--plan',plan],
+  const run = (action: string, id: string, ...options: string[]) =>
+    spawnSync(process.execPath, ['src/index.ts','queue',action,'--cwd',root,'--id',id,'--plan',plan,...options],
       { encoding: 'utf8', timeout: 10000 });
+  const cli = (action: string, id = 'check', ...options: string[]) => {
+    const result = run(action, id, ...options);
     assert.equal(result.status, 0, result.stderr);
     return JSON.parse(result.stdout);
   };
@@ -176,6 +181,32 @@ test('isolated worker executes a checkpoint once and hands off to another proces
   assert.equal(cli('resume').step, 1);
   assert.equal(cli('work').phase, 'completed');
   assert.equal(cli('submit').phase, 'completed');
+
+  cli('submit', 'interrupted');
+  const control = new Control();
+  t.after(() => control.db.close());
+  control.db.exec(`CREATE TRIGGER interrupt_checkpoint BEFORE UPDATE OF phase ON modkh_queue
+    WHEN OLD.id='interrupted' AND OLD.phase='running' AND NEW.phase='suspended'
+    BEGIN SELECT RAISE(ABORT, 'fixture checkpoint failure'); END`);
+  const interrupted = run('work', 'interrupted');
+  assert.equal(interrupted.status, 1, interrupted.stderr);
+  assert.match(interrupted.stderr, /fixture checkpoint failure/);
+  // The first command succeeded. It would now fail if a new worker replayed it.
+  fs.unlinkSync(path.join(root, 'input'));
+  control.db.exec("DROP TRIGGER interrupt_checkpoint; UPDATE modkh_queue SET expires=0 WHERE id='interrupted'");
+  const { jobs } = cli('status', 'interrupted');
+  const lost = jobs.find((job: { id: string }) => job.id === 'interrupted');
+  assert.equal(lost.phase, 'unknown');
+  const key = `${lost.id}/${lost.step}/${lost.owner}`;
+  const confirmed = cli('reconcile', lost.id, '--key', key, '--outcome', 'completed');
+  assert.equal(confirmed.phase, 'suspended');
+  assert.equal(confirmed.step, 1);
+  assert.equal(cli('work', lost.id).status, 'idle');
+  assert.equal(cli('resume', lost.id).step, 1);
+  const completed = cli('work', lost.id);
+  assert.equal(completed.phase, 'completed');
+  assert.equal(completed.step, 2);
+  assert.equal(cli('work', lost.id).status, 'idle');
 });
 
 test('independent broker issues a bounded credential for one agent and revokes it on early exit', async t => {

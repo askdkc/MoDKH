@@ -6,7 +6,7 @@ import { operation, treeReadable } from '../policy/protocol.ts';
 import { ToolRegistry } from '../tools/registry.ts';
 import { runCommandTool } from '../tools/run.ts';
 import { agentStep, runAgentStep, type AgentStep } from './agent-step.ts';
-import { RunQueue } from './queue.ts';
+import { completedStepPhase, RunQueue } from './queue.ts';
 
 export async function queueCommand(args: Record<string, string | undefined>) {
   const unknown = Object.keys(args).find(key => !['@positional', 'cwd', 'plan', 'id', 'priority', 'key', 'outcome'].includes(key));
@@ -37,7 +37,7 @@ export async function queueCommand(args: Record<string, string | undefined>) {
     const steps = JSON.parse(plan);
     if (!Array.isArray(steps) || !steps.length || steps.length > 1000 ||
         !steps.every(command => agentStep(command) || (typeof command === 'string' && command.trim() && command.length <= 32768))) throw Error('Invalid command plan');
-    if (action === 'reconcile') return queue.reconcile(id, digest, args.key ?? '', args.outcome ?? '');
+    if (action === 'reconcile') return queue.reconcile(id, digest, args.key ?? '', args.outcome ?? '', steps.length);
     if (action === 'submit') return queue.submit(id, digest, Number(args.priority ?? 0));
     if (action !== 'work') throw Error('Invalid queue command');
     const host = worker;
@@ -57,12 +57,11 @@ export async function queueCommand(args: Record<string, string | undefined>) {
     };
     const timer = setInterval(check, 1000);
     try {
+      const complete = completedStepPhase(job.step, calls.length);
       const call = calls[job.step];
-      if (!call) throw Error('Invalid checkpoint');
       check();
       const signal = AbortSignal.any([stop.signal, host.signal]);
       signal.throwIfAborted();
-      const complete = job.step + 1 === steps.length ? 'completed' : 'suspended';
       if ('model' in call) {
         const agent = await runAgentStep(host, job, root, call, signal);
         const phase = agent.unknown ? 'unknown' : agent.ok ? complete : 'failed';

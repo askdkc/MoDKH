@@ -6,7 +6,7 @@ import { ToolError } from '../agent/types.ts';
 
 export const phases = ['queued', 'running', 'waiting', 'suspended', 'completed', 'failed', 'cancelled', 'unknown', 'reconciling', 'retryable'] as const;
 export type Phase = typeof phases[number];
-const edges = [[1,6], [2,3,4,5,6,7], [1,3,6,7], [0,6], [], [], [], [8], [4,5,9], [0,6]];
+const edges = [[1,6], [2,3,4,5,6,7], [1,3,6,7], [0,6], [], [], [], [8], [3,4,5,9], [0,6]];
 const bit = (n: number) => n === 0 || n === 1;
 
 // Portable host predicates also serve as an independent check of the integer ABI.

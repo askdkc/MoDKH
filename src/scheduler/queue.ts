@@ -11,6 +11,13 @@ function transition(before: Phase, after: Phase) {
   if (!policy().decide('lifecycle', phases.indexOf(before), phases.indexOf(after))) throw Error('Forbidden job transition');
 }
 
+export function completedStepPhase(step: number, stepCount: number): 'suspended' | 'completed' {
+  if (!Number.isSafeInteger(step) || !Number.isSafeInteger(stepCount) || step < 0 || step >= stepCount) {
+    throw Error('Invalid checkpoint');
+  }
+  return step + 1 === stepCount ? 'completed' : 'suspended';
+}
+
 /** The database carries only plan digests. A worker must independently supply the exact approved plan. */
 export class RunQueue {
   private readonly db: DatabaseSync;
@@ -78,18 +85,21 @@ export class RunQueue {
     if (!job) throw Error('Not resumable');
     return job;
   }
-  reconcile(id: string, plan: string, key: string, result: string) {
-    transition('unknown','reconciling');
-    const job = this.query<Job>(`UPDATE modkh_queue SET phase='reconciling' WHERE id=? AND plan=?
-      AND id || '/' || step || '/' || owner=? AND phase IN ('unknown','reconciling') RETURNING *`, id, plan, key)[0];
+  reconcile(id: string, plan: string, key: string, outcome: string, stepCount: number) {
+    if (outcome !== 'completed' && outcome !== 'failed' && outcome !== 'no-effect') throw Error('Expected observed outcome');
+    const job = this.query<Job>(`SELECT * FROM modkh_queue WHERE id=? AND plan=?
+      AND id || '/' || step || '/' || owner=? AND phase IN ('unknown','reconciling')`, id, plan, key)[0];
     if (!job) throw Error('Reconciliation key mismatch');
-    const next = result === 'no-effect' ? 'retryable' : result;
-    if (next !== 'completed' && next !== 'failed' && next !== 'retryable') throw Error('Expected observed outcome');
-    if (next === 'retryable' && !policy().decide('recovery', phases.indexOf(job.phase), Number(job.phase === 'reconciling'),
-      Number(result === 'no-effect'), Number(key === job.id + '/' + job.step + '/' + job.owner))) throw Error('Unsafe retry');
+    const successPhase = completedStepPhase(job.step, stepCount);
+    const next = outcome === 'no-effect' ? 'retryable' : outcome === 'completed' ? successPhase : 'failed';
+    // Check both lifecycle edges before publishing the outcome. Older rows may already be reconciling.
+    if (job.phase === 'unknown') transition('unknown','reconciling');
     transition('reconciling', next);
-    const changed = this.query<Job>("UPDATE modkh_queue SET phase=?,result=? WHERE id=? AND phase='reconciling' AND owner=? RETURNING *",
-      next, 'operator:' + result, id, job.owner)[0];
+    // Reconciliation is tied to the matched attempt, and only no-effect can authorize retrying it.
+    if (outcome === 'no-effect' && !policy().decide('recovery', phases.indexOf('reconciling'), 1, 1, 1)) throw Error('Unsafe retry');
+    const changed = this.query<Job>(`UPDATE modkh_queue SET phase=?,step=step+?,result=?,expires=0
+      WHERE id=? AND plan=? AND phase=? AND step=? AND owner=? RETURNING *`,
+      next, Number(outcome === 'completed'), 'operator:' + outcome, id, plan, job.phase, job.step, job.owner)[0];
     if (!changed) throw Error('Concurrent reconciliation');
     return changed;
   }
