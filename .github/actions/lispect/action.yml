@@ -1,0 +1,43 @@
+name: Verify Lispect policies
+description: Build the pinned Apple Silicon compiler, validate contracts and exercise the native binaries
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v4
+      with:
+        repository: askdkc/lispect
+        ref: e7605955818fc5212b54507162008a8596f2dee4
+        path: .compiler
+        persist-credentials: false
+    - name: Bootstrap Lispect
+      shell: bash
+      run: |
+        set -euo pipefail
+        mv .compiler "$RUNNER_TEMP/lispect"
+        brew install z3 coreutils
+        make -C "$RUNNER_TEMP/lispect" bootstrap
+    - name: Check the reviewed rules and exercise the native binaries
+      shell: bash
+      env:
+        BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        MODKH_OS_TEST: '1'
+        MODKH_HOME: ${{ runner.temp }}/policy-home
+      run: |
+        set -euo pipefail
+        export PATH="$(brew --prefix coreutils)/libexec/gnubin:$PATH"
+        export LISPECT="$RUNNER_TEMP/lispect/target/arm64/lispect"
+        export MODKH_POLICY_DIR="$RUNNER_TEMP/policies"
+        if [[ "$BASE" =~ ^[0-9a-f]{40}$ && "$BASE" != 0000000000000000000000000000000000000000 ]]; then
+          git cat-file -e "$BASE^{commit}"
+          if git cat-file -e "$BASE:native/lispect/authorization.lisp" 2>/dev/null; then
+            export REVIEWED_COMMIT="$BASE"
+            git show "$BASE:scripts/build-policies.mjs" > "$RUNNER_TEMP/build-policies.mjs"
+            node "$RUNNER_TEMP/build-policies.mjs" --regression
+          else
+            npm run build:policies
+          fi
+        else
+          npm run build:policies
+        fi
+        npm run build:stateright
+        node --test test/policy*.test.ts test/policy*.test.mjs
