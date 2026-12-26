@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { phases, policy, type Phase } from '../policy/engine.ts';
@@ -7,34 +6,6 @@ export interface Job {
   id: string; plan: string; phase: Phase; priority: number; step: number; owner: string;
   generation: number; expires: number; result: string; stop: number;
 }
-type Param = number | string;
-export type Query = <T>(sql: string, ...params: Param[]) => T[];
-
-export function sqlite(db: DatabaseSync): Query {
-  return <T>(sql: string, ...params: Param[]) =>
-    db.prepare(sql.replaceAll('@now', "CAST(strftime('%s','now') AS INTEGER)")).all(...params) as T[];
-}
-
-/** Use libpq service configuration for authentication. No shell or raw parameter interpolation. */
-export function postgres(service: string): Query {
-  if (!/^[a-zA-Z0-9_-]+$/.test(service)) throw Error('Invalid PostgreSQL service name');
-  return <T>(sql: string, ...params: Param[]) => {
-    let i = 0;
-    const variables: string[] = [];
-    const query = sql.replaceAll('@now', 'floor(extract(epoch from clock_timestamp()))::bigint').replaceAll('?', () => {
-      const key = 'p' + i;
-      variables.push('-v', key + '=' + String(params[i++]));
-      return ":'" + key + "'";
-    });
-    if (i !== params.length) throw Error('Parameter count mismatch');
-    const returns = query.includes('RETURNING') || query.startsWith('SELECT');
-    const input = returns ? 'WITH rows AS (' + query + ') SELECT row_to_json(rows) FROM rows;' : query + ';';
-    const result = spawnSync('psql', ['-X', '-w', '-qAt', '-v', 'ON_ERROR_STOP=1', ...variables, 'service=' + service],
-      { input, encoding: 'utf8', timeout: 4000, maxBuffer: 1024 * 1024, killSignal: 'SIGKILL' });
-    if (result.error || result.status !== 0) throw Error('PostgreSQL queue unavailable or result unconfirmed');
-    return result.stdout.trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as T);
-  };
-}
 
 function transition(before: Phase, after: Phase) {
   if (!policy().decide('lifecycle', phases.indexOf(before), phases.indexOf(after))) throw Error('Forbidden job transition');
@@ -42,44 +13,49 @@ function transition(before: Phase, after: Phase) {
 
 /** The database carries only plan digests. A worker must independently supply the exact approved plan. */
 export class RunQueue {
-  private query: Query;
-  constructor(query: Query) {
-    this.query = query;
-    query(`CREATE TABLE IF NOT EXISTS modkh_dispatch (
-      id INTEGER PRIMARY KEY, stopped INTEGER NOT NULL, generation INTEGER NOT NULL)`);
-    query('INSERT INTO modkh_dispatch VALUES (1,0,0) ON CONFLICT(id) DO NOTHING');
-    query(`CREATE TABLE IF NOT EXISTS modkh_queue (
+  private readonly db: DatabaseSync;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
+    db.exec(`CREATE TABLE IF NOT EXISTS modkh_dispatch (
+      id INTEGER PRIMARY KEY, stopped INTEGER NOT NULL, generation INTEGER NOT NULL);
+      INSERT INTO modkh_dispatch VALUES (1,0,0) ON CONFLICT(id) DO NOTHING;
+      CREATE TABLE IF NOT EXISTS modkh_queue (
       id TEXT PRIMARY KEY, plan TEXT NOT NULL, priority INTEGER NOT NULL, phase TEXT NOT NULL,
       step INTEGER NOT NULL DEFAULT 0, owner TEXT NOT NULL DEFAULT '', generation INTEGER NOT NULL DEFAULT 0,
       expires BIGINT NOT NULL DEFAULT 0, created BIGINT NOT NULL, result TEXT NOT NULL DEFAULT '', stop INTEGER NOT NULL DEFAULT 0)`);
     this.recover();
   }
+  private query<T>(sql: string, ...params: (number | string)[]) {
+    return this.db.prepare(sql).all(...params) as T[];
+  }
+
   recover() {
     transition('running','unknown');
-    return this.query<Job>("UPDATE modkh_queue SET phase='unknown' WHERE phase='running' AND expires<=@now RETURNING *");
+    return this.query<Job>("UPDATE modkh_queue SET phase='unknown' WHERE phase='running' AND expires<=unixepoch() RETURNING *");
   }
   list() { return this.query<Job>('SELECT * FROM modkh_queue ORDER BY created DESC,id LIMIT 1000'); }
   submit(id: string, plan: string, priority: number) {
     if (!/^[a-z0-9_-]{1,128}$/i.test(id) || !/^[0-9a-f]{64}$/.test(plan) ||
         !Number.isInteger(priority) || Math.abs(priority) > 1000) throw Error('Invalid submission');
-    this.query(`INSERT INTO modkh_queue(id,plan,priority,phase,created)
-      SELECT ?,?,?,'queued',@now WHERE EXISTS (SELECT 1 FROM modkh_dispatch WHERE stopped=0)
-      ON CONFLICT(id) DO NOTHING`, id, plan, priority);
+    this.db.prepare(`INSERT INTO modkh_queue(id,plan,priority,phase,created)
+      SELECT ?,?,?,'queued',unixepoch() WHERE EXISTS (SELECT 1 FROM modkh_dispatch WHERE stopped=0)
+      ON CONFLICT(id) DO NOTHING`).run(id, plan, priority);
     const job = this.query<Job>('SELECT * FROM modkh_queue WHERE id=?', id)[0];
     if (!job || job.plan !== plan) throw Error('Queue stopped or idempotency key reused for another plan');
     return job;
   }
   claim(plan: string) {
     transition('queued','running');
-    return this.query<Job>(`UPDATE modkh_queue SET phase='running',owner=?,expires=@now+30,
+    return this.query<Job>(`UPDATE modkh_queue SET phase='running',owner=?,expires=unixepoch()+30,
       generation=(SELECT generation FROM modkh_dispatch WHERE id=1)
       WHERE id=(SELECT id FROM modkh_queue WHERE phase='queued' AND plan=? AND stop=0
         ORDER BY priority DESC,created,id LIMIT 1) AND phase='queued' AND stop=0
         AND EXISTS (SELECT 1 FROM modkh_dispatch WHERE stopped=0) RETURNING *`, randomUUID(), plan)[0];
   }
   renew(job: Job) {
-    const row = this.query<Job>(`UPDATE modkh_queue SET expires=@now+30
-      WHERE id=? AND phase='running' AND owner=? AND expires>@now AND stop=0
+    const row = this.query<Job>(`UPDATE modkh_queue SET expires=unixepoch()+30
+      WHERE id=? AND phase='running' AND owner=? AND expires>unixepoch() AND stop=0
       AND generation=(SELECT generation FROM modkh_dispatch WHERE stopped=0) RETURNING *`, job.id, job.owner)[0];
     return !!row && Boolean(policy().decide('lease', Number(row.owner === job.owner), job.generation + 1, row.generation + 1, 0, 30));
   }
@@ -87,7 +63,7 @@ export class RunQueue {
     transition('running', next);
     const success = next === 'completed' || next === 'suspended';
     const row = this.query<Job>(`UPDATE modkh_queue SET phase=?,step=step+?,result=?,expires=0
-      WHERE id=? AND owner=? AND phase='running' AND expires>@now
+      WHERE id=? AND owner=? AND phase='running' AND expires>unixepoch()
       AND (?=0 OR (stop=0 AND generation=(SELECT generation FROM modkh_dispatch WHERE stopped=0))) RETURNING *`,
       next, Number(success), receipt, job.id, job.owner, Number(success))[0];
     if (!row) throw Error('Worker lease or stop state changed. Reconcile before retrying.');
@@ -123,7 +99,7 @@ export class RunQueue {
       WHERE id=? AND phase IN ('queued','running') RETURNING *`, id);
   }
   halt() {
-    this.query('UPDATE modkh_dispatch SET stopped=1,generation=generation+1 WHERE id=1 AND stopped=0');
+    this.db.exec('UPDATE modkh_dispatch SET stopped=1,generation=generation+1 WHERE id=1 AND stopped=0');
     return this.status();
   }
   status() {
@@ -134,7 +110,7 @@ export class RunQueue {
   restart() {
     const state = this.status();
     if (state.status !== 'stopped') throw Error('Workers or outcomes still unconfirmed');
-    this.query('UPDATE modkh_dispatch SET stopped=0 WHERE id=1');
+    this.db.exec('UPDATE modkh_dispatch SET stopped=0 WHERE id=1');
     return this.status();
   }
 }

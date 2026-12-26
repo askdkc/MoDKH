@@ -1,12 +1,14 @@
 name: Control policy
-on: [push, pull_request]
+on:
+  push:
+    branches-ignore: [main]
+    tags: ['**']
 permissions:
   contents: read
 
 jobs:
   # Main and PRs run these same checks on the macOS build-test runner.
   contracts:
-    if: github.event_name == 'push' && github.ref != 'refs/heads/main'
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -19,15 +21,3 @@ jobs:
           node-version: 26
       - run: npm ci --ignore-scripts
       - uses: ./.github/actions/lispect
-  queue:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26
-      - run: |
-          export PATH="$(pg_config --bindir):$PATH"
-          sh scripts/test-policy-postgres.sh

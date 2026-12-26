@@ -6,9 +6,11 @@ import { operation, treeReadable } from '../policy/protocol.ts';
 import { ToolRegistry } from '../tools/registry.ts';
 import { runCommandTool } from '../tools/run.ts';
 import { agentStep, runAgentStep, type AgentStep } from './agent-step.ts';
-import { RunQueue, postgres, sqlite } from './queue.ts';
+import { RunQueue } from './queue.ts';
 
 export async function queueCommand(args: Record<string, string | undefined>) {
+  const unknown = Object.keys(args).find(key => !['@positional', 'cwd', 'plan', 'id', 'priority', 'key', 'outcome'].includes(key));
+  if (unknown) throw Error('Unknown queue option: --' + unknown);
   const local = new Control();
   let worker: Enforcement | undefined;
   let settled = true;
@@ -20,11 +22,10 @@ export async function queueCommand(args: Record<string, string | undefined>) {
     const digest = sha256(plan);
     if (action === 'work') {
       worker = new Enforcement(root, 'worker-' + digest);
-      const resource = args.service ?? 'local';
-      if (!worker.profile || !worker.allows({ action: 'database.read', resource }) ||
-          !worker.allows({ action: 'database.write', resource })) throw Error('Queue access denied');
+      if (!worker.profile || !worker.allows({ action: 'database.read', resource: 'local' }) ||
+          !worker.allows({ action: 'database.write', resource: 'local' })) throw Error('Queue access denied');
     }
-    const queue = new RunQueue(args.service ? postgres(args.service) : sqlite(local.db));
+    const queue = new RunQueue(local.db);
     const id = args.id ?? '';
     switch (action) {
       case 'status': return { ...queue.status(), jobs: queue.list() };

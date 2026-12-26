@@ -19,8 +19,8 @@ const HELP = `modkh ${VERSION} — MoDKH (Mixture of DKH)
       [--routing auto] [--lean PATH] [--stateright PATH]
       [--lean-contract FILE.lean --lean-theorem NAME]
   modkh auth login chatgpt
-  modkh queue submit|work|resume|cancel|reconcile|status|stop|restart [--id KEY] [--plan FILE] [--service PG_SERVICE]
-  modkh control status | stop | resume | revoke <agent-id> | acknowledge <worker-id> [--service PG_SERVICE]
+  modkh queue submit|work|resume|cancel|reconcile|status|stop|restart [--id KEY] [--plan FILE]
+  modkh control status | stop | resume | revoke <agent-id> | acknowledge <worker-id>
   modkh session list
   modkh plugin list | add <directory> | enable <id> | disable <id> | remove <id>
   modkh stateright install | status
@@ -144,21 +144,17 @@ async function dispatch(cmd: string, args: Record<string, string | undefined>, a
       return;
     }
     if (cmd === 'control') {
+      const unknown = Object.keys(args).find(key => !['@positional', 'cwd'].includes(key));
+      if (unknown) throw Error('Unknown control option: --' + unknown);
       const { Control } = await import('./policy/control.ts');
       const control = new Control();
       try {
         const [action, id, ...extra] = (args['@positional'] ?? '').split(' ');
         if (extra.length || !['stop','status','resume','revoke','acknowledge'].includes(action) ||
             Boolean(id) !== ['revoke','acknowledge'].includes(action)) throw Error('Invalid control command');
-        if (args.service && !['stop','status'].includes(action)) throw Error('--service supports control stop and status only');
         if (action === 'revoke') control.revoke(id);
         const state = action === 'acknowledge' ? control.acknowledge(id) : control.command(action);
-        if (args.service) {
-          const { RunQueue, postgres } = await import('./scheduler/queue.ts');
-          const queue = new RunQueue(postgres(args.service));
-          const remote = action === 'stop' ? queue.halt() : queue.status();
-          process.stdout.write(JSON.stringify({ local: state, remote }) + '\n');
-        } else process.stdout.write(JSON.stringify(state) + '\n');
+        process.stdout.write(JSON.stringify(state) + '\n');
       } finally { control.db.close(); }
       return;
     }
