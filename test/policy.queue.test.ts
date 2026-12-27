@@ -25,6 +25,9 @@ test('SQLite queue fences takeover, reconciles uncertain effects and drains', t 
   assert.equal(b.claim(plan)?.id, 'low');
   assert.equal(a.claim(plan), undefined);
   assert.equal(a.renew(job), true);
+  assert.deepEqual(a.history('high').map(e => e.phase), ['queued', 'running']);
+  assert.throws(() => a.history(''), /requires --id/);
+  assert.throws(() => a.history('missing'), /Unknown job/);
   assert.equal(a.finish(job, 'suspended', 'checkpoint').step, 1);
   assert.equal(b.resume(job.id).step, 1);
   const next = b.claim(plan)!;
@@ -78,11 +81,15 @@ test('reconciliation advances only confirmed checkpoints and completes only at t
   assert.throws(() => queue.reconcile(second.id, plan, key, 'completed', 1), /Invalid checkpoint/);
   assert.deepEqual(queue.list(), [unknown]);
 
+  const before = queue.history('check');
+  assert.equal(before.at(-1)?.result, null);
+  assert.equal(before.at(-1)?.owner, second.owner);
   db.exec(`CREATE TRIGGER interrupt_reconciliation BEFORE UPDATE OF step ON modkh_queue
     WHEN OLD.phase='unknown' AND NEW.phase='suspended'
     BEGIN SELECT RAISE(ABORT, 'fixture reconciliation failure'); END`);
   assert.throws(() => queue.reconcile(second.id, plan, key, 'completed', 3), /fixture reconciliation failure/);
   assert.deepEqual(queue.list(), [unknown]);
+  assert.deepEqual(queue.history('check'), before);
   db.exec('DROP TRIGGER interrupt_reconciliation');
 
   const checkpoint = queue.reconcile(second.id, plan, key, 'completed', 3);
@@ -131,7 +138,8 @@ test('no-effect retries the same checkpoint and failed reconciliation ends the j
   const queue = new RunQueue(db);
   const plan = 'f'.repeat(64);
   queue.submit('check', plan, 0);
-  queue.finish(queue.claim(plan)!, 'suspended', 'confirmed');
+  const first = queue.claim(plan)!;
+  queue.finish(first, 'suspended', 'confirmed');
   queue.resume('check');
   const job = queue.claim(plan)!;
   queue.finish(job, 'unknown', 'unconfirmed');
@@ -149,6 +157,13 @@ test('no-effect retries the same checkpoint and failed reconciliation ends the j
   assert.equal(failed.phase, 'failed');
   assert.equal(failed.step, 1);
   assert.equal(failed.result, 'operator:failed');
+  assert.deepEqual(queue.history('check').filter(e => e.result).map(e => [e.step, e.checkpoint, e.owner, e.result]), [
+    [0, 1, first.owner, 'confirmed'],
+    [1, 1, job.owner, 'unconfirmed'],
+    [1, 1, job.owner, 'operator:no-effect'],
+    [1, 1, retry.owner, 'unconfirmed'],
+    [1, 1, retry.owner, 'operator:failed'],
+  ]);
   assert.throws(() => queue.resume(job.id), /Not resumable/);
   assert.equal(queue.claim(plan), undefined);
 });
@@ -202,6 +217,12 @@ test('concurrent local processes claim and reconcile a persisted SQLite attempt 
     const done = queue.finish(next, 'completed', 'confirmed');
     assert.equal(done.phase, 'completed');
     assert.equal(done.step, 2);
+    const { stdout } = await execute(process.execPath, ['src/index.ts', 'queue', 'history', '--id', 'race'], {
+      env: { ...process.env, MODKH_HOME: home },
+    });
+    assert.deepEqual(JSON.parse(stdout), { id: 'race', events: queue.history('race').map(event => ({ ...event })) });
+    assert.deepEqual(queue.history('race').map(e => e.phase),
+      ['queued', 'running', 'unknown', 'suspended', 'queued', 'running', 'completed']);
   } finally { reopened.db.close(); }
 });
 

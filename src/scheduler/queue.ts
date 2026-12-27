@@ -7,6 +7,11 @@ export interface Job {
   generation: number; expires: number; result: string; stop: number;
 }
 
+export interface QueueEvent {
+  seq: number; at: number; previous: Phase | null; phase: Phase; step: number;
+  checkpoint: number; owner: string; stop: number; result: string | null;
+}
+
 function transition(before: Phase, after: Phase) {
   if (!policy().decide('lifecycle', phases.indexOf(before), phases.indexOf(after))) throw Error('Forbidden job transition');
 }
@@ -30,7 +35,27 @@ export class RunQueue {
       CREATE TABLE IF NOT EXISTS modkh_queue (
       id TEXT PRIMARY KEY, plan TEXT NOT NULL, priority INTEGER NOT NULL, phase TEXT NOT NULL,
       step INTEGER NOT NULL DEFAULT 0, owner TEXT NOT NULL DEFAULT '', generation INTEGER NOT NULL DEFAULT 0,
-      expires BIGINT NOT NULL DEFAULT 0, created BIGINT NOT NULL, result TEXT NOT NULL DEFAULT '', stop INTEGER NOT NULL DEFAULT 0)`);
+      expires BIGINT NOT NULL DEFAULT 0, created BIGINT NOT NULL, result TEXT NOT NULL DEFAULT '', stop INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS modkh_queue_events (
+        seq INTEGER PRIMARY KEY, job TEXT NOT NULL, at INTEGER NOT NULL DEFAULT (unixepoch()),
+        previous TEXT, phase TEXT NOT NULL, step INTEGER NOT NULL, checkpoint INTEGER NOT NULL,
+        owner TEXT NOT NULL, stop INTEGER NOT NULL, result TEXT);
+      CREATE INDEX IF NOT EXISTS modkh_queue_history ON modkh_queue_events(job, seq);
+      CREATE TRIGGER IF NOT EXISTS modkh_queue_submitted AFTER INSERT ON modkh_queue
+      BEGIN
+        INSERT INTO modkh_queue_events(job,phase,step,checkpoint,owner,stop)
+        VALUES(NEW.id,NEW.phase,NEW.step,NEW.step,NEW.owner,NEW.stop);
+      END;
+      CREATE TRIGGER IF NOT EXISTS modkh_queue_changed AFTER UPDATE OF phase,stop ON modkh_queue
+      WHEN OLD.phase <> NEW.phase OR OLD.stop <> NEW.stop
+      BEGIN
+        INSERT INTO modkh_queue_events(job,previous,phase,step,checkpoint,owner,stop,result)
+        VALUES(NEW.id,OLD.phase,NEW.phase,OLD.step,NEW.step,NEW.owner,NEW.stop,
+          -- Only finish and reconciliation publish receipts. An expired attempt has no receipt.
+          CASE WHEN OLD.phase='running' AND NEW.phase<>'running' AND NEW.result<>''
+                 OR OLD.phase IN ('unknown','reconciling') AND NEW.phase IN ('retryable','failed','completed','suspended')
+               THEN NEW.result END);
+      END`);
     this.recover();
   }
   private query<T>(sql: string, ...params: (number | string)[]) {
@@ -39,9 +64,15 @@ export class RunQueue {
 
   recover() {
     transition('running','unknown');
-    return this.query<Job>("UPDATE modkh_queue SET phase='unknown' WHERE phase='running' AND expires<=unixepoch() RETURNING *");
+    return this.query<Job>("UPDATE modkh_queue SET phase='unknown',result='' WHERE phase='running' AND expires<=unixepoch() RETURNING *");
   }
   list() { return this.query<Job>('SELECT * FROM modkh_queue ORDER BY created DESC,id LIMIT 1000'); }
+  history(id: string) {
+    if (!id) throw Error('Queue history requires --id');
+    if (!this.db.prepare('SELECT 1 FROM modkh_queue WHERE id=?').get(id)) throw Error('Unknown job');
+    return this.query<QueueEvent>(`SELECT seq,at,previous,phase,step,checkpoint,owner,stop,result
+      FROM modkh_queue_events WHERE job=? ORDER BY seq`, id);
+  }
   submit(id: string, plan: string, priority: number) {
     if (!/^[a-z0-9_-]{1,128}$/i.test(id) || !/^[0-9a-f]{64}$/.test(plan) ||
         !Number.isInteger(priority) || Math.abs(priority) > 1000) throw Error('Invalid submission');
@@ -54,7 +85,7 @@ export class RunQueue {
   }
   claim(plan: string) {
     transition('queued','running');
-    return this.query<Job>(`UPDATE modkh_queue SET phase='running',owner=?,expires=unixepoch()+30,
+    return this.query<Job>(`UPDATE modkh_queue SET phase='running',result='',owner=?,expires=unixepoch()+30,
       generation=(SELECT generation FROM modkh_dispatch WHERE id=1)
       WHERE id=(SELECT id FROM modkh_queue WHERE phase='queued' AND plan=? AND stop=0
         ORDER BY priority DESC,created,id LIMIT 1) AND phase='queued' AND stop=0

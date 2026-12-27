@@ -28,6 +28,7 @@ export async function queueCommand(args: Record<string, string | undefined>) {
     const queue = new RunQueue(local.db);
     const id = args.id ?? '';
     switch (action) {
+      case 'history': return { id, events: queue.history(id) };
       case 'status': return { ...queue.status(), jobs: queue.list() };
       case 'stop': return queue.halt();
       case 'restart': return queue.restart();

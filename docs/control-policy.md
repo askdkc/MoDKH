@@ -120,9 +120,14 @@ modkh queue work --plan "$MODKH_HOME/plan.json"
 modkh queue resume --id check1
 modkh queue work --plan "$MODKH_HOME/plan.json"
 modkh queue status
+modkh queue history --id check1
 ```
 
-1 回の work で 1 ステップを実行し、中間点は `suspended` として資源を解放します。エージェントは `agent.spawn` の `worker` と、同じ role の資格情報・読み取り権限を必要とします。読み取りと一覧だけを公開し、最大 32 ターンです。会話はワーカーのローカルセッションに保存し、キュー側には手順番号と結果のダイジェストだけを保存します。引き継ぎ単位は完了した手順です。
+1 回の work で 1 ステップを実行し、中間点は `suspended` として資源を解放します。エージェントは `agent.spawn` の `worker` と、同じ role の資格情報・読み取り権限を必要とします。読み取りと一覧だけを公開し、最大 32 ターンです。会話はワーカーのローカルセッションに保存し、キューには会話のダイジェストを保存します。引き継ぎ単位は完了した手順です。
+
+`queue history --id ID` で、投入から各試行の結果、停止要求、復旧時の判断までを記録順に確認できます。`events` の各行には記録順の `seq`、Unix 秒の `at`、遷移前後の `previous` と `phase` が入ります。`step` は操作対象の手順番号（0 始まり）、`checkpoint` は操作後の完了手順数です。同じ手順を再試行すると `owner` が変わります。
+
+`result` にはその時点で確定した記録だけが入ります。ワーカーが返した結果のダイジェストや、照合時の `operator:completed` などです。期限切れで結果が届かなかった場合は `null` です。コマンドの出力本文や会話本文は履歴に含めません。既存ジョブの履歴は更新後の最初の状態変化から記録します。
 
 `queue cancel --id ID` は個別のジョブを停止します。`queue stop` と `queue restart` はローカルキュー全体を対象にします。チャットも含めて停止する場合は `control stop` を使います。
 
