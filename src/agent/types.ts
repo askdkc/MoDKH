@@ -151,6 +151,8 @@ export type ProviderContinuation =
   | { kind: 'responses'; items: Record<string, unknown>[] };
 
 export interface ModelRequest {
+  /** Constrain the local Ollama review response. Never inherited by the parent. */
+  ollamaResponseSchema?: Record<string, unknown>;
   maxOutputTokens?: number;
   recoverToolHistory?: boolean;
   /** A tool runner can finish outstanding work after a rejected tool image. Standalone requests get a text report. */

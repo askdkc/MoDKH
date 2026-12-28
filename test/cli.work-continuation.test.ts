@@ -52,6 +52,13 @@ for (const mode of ['threshold', 'full window', 'saved overflow', 'overflow', 'r
         yield { type: 'finish', stopReason: 'stop' };
         return;
       }
+      const last = request.messages.at(-1);
+      if (mode === 'full window' && last?.role === 'user' && last.content.startsWith('Source changed after the last apparent check.')) {
+        assert.equal(calls, 5, 'verification follows the compact continuation and its edit');
+        yield { type: 'text-delta', text: 'No applicable check.' };
+        yield { type: 'finish', stopReason: 'stop' };
+        return;
+      }
       calls++;
       if (mode === 'saved overflow') assert.doesNotMatch(JSON.stringify(request.messages), /partialpartial/);
       sawCheckpoint ||= text.includes(COMPACTION_MARKER) && text.includes(task) && text.includes('Expected marker: BLUE');

@@ -14,7 +14,7 @@ type Mode = typeof modes[number] | 'default-group';
 type Message = { role: string; content: string };
 type Result = { status: string; output: string };
 
-async function trial(mode: Mode, exercise: number, shouldEdit: boolean, shouldPass = true) {
+async function trial(mode: Mode, exercise: number, shouldEdit: boolean, shouldPass = true, review = false) {
   const serial = mode === 'sequential' || mode === 'enabled-sequential';
   const enabled = mode === 'guarded-batch' || mode === 'enabled-sequential';
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-guard-cli-')));
@@ -52,7 +52,8 @@ async function trial(mode: Mode, exercise: number, shouldEdit: boolean, shouldPa
       const calls = step === 1 ? serial ? [edit] : [edit, check]
         : step === 2 && serial && last?.status === 'ok' ? [check] : [];
       const verified = last?.output.includes('VERIFIED_FIXTURE') && last.output.includes('exit code: 0');
-      const delta = calls.length ? { tool_calls: calls.map((c, index) => ({
+      const reviewer = review && !b.tools?.length;
+      const delta = reviewer ? { content: 'PASS' } : calls.length ? { tool_calls: calls.map((c, index) => ({
         index, id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) },
       })) } : { content: verified ? 'BENCH_VERIFIED' : 'BENCH_NOT_VERIFIED' };
       const chunk = { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture',
@@ -63,6 +64,7 @@ async function trial(mode: Mode, exercise: number, shouldEdit: boolean, shouldPa
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const env: NodeJS.ProcessEnv = { ...process.env, MODKH_HOME: home, MODKH_PLAIN: '1',
+    MODKH_SELF_REVIEW: review ? '1' : '0',
     MODKH_EXPERIMENT_GUARDED_EDIT_CHECK: enabled ? '1' : '0' };
   if (mode === 'default-group') delete env.MODKH_EXPERIMENT_GUARDED_EDIT_CHECK;
   delete env.NODE_TEST_CONTEXT;
@@ -130,4 +132,13 @@ test('default CLI verifies a grouped edit in two requests and skips the command 
     assert.equal(r.results.at(-1)?.status, valid ? 'ok' : 'not-executed');
     if (valid) assert.match(r.output, /BENCH_VERIFIED/);
   }
+});
+
+test('opt-in review adds a tool-free request after a verified native edit', async () => {
+  const r = await trial('guarded-batch', 1, true, true, true);
+  assert.equal(r.requests, 3);
+  assert.deepEqual(r.results, []);
+  assert.equal(r.starts, 1);
+  assert.match(r.output, /BENCH_VERIFIED/);
+  assert.doesNotMatch(r.output, /判定を取得できません/);
 });

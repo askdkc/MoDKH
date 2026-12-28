@@ -693,6 +693,10 @@ export async function runChat(opts: ChatOptions): Promise<void> {
           ui.write(`\n(${reason}。途中の応答を破棄しました。${count ? count + '件の要求は未実行です。' : ''}${retry}。Ctrl+Cで中止)\n`);
           ui.setActivity?.(retry);
         },
+        onSelfReview: (status: 'started' | 'pass' | 'fix' | 'unavailable') => {
+          if (status === 'started') ui.setActivity?.('変更内容を別の会話でレビュー中… Ctrl+Cで中止');
+          if (status === 'unavailable') ui.write('\n（独立レビューの判定を取得できませんでした）\n');
+        },
         onModelRequest: (request: ModelRequest) => {
           requestStart = toolDisplay.size;
           if (predictLocalInput) previousPromptEstimate = estimatePromptTokens(request.messages, request.system, request.tools);
@@ -935,6 +939,8 @@ export async function runChat(opts: ChatOptions): Promise<void> {
           || (process.env.MODKH_EXPERIMENT_GUARDED_EDIT_CHECK === undefined && !lisp && !formalPlan && !workspaceCheck && !direct),
         requireVisibleAnswer: !lisp && !workspaceCheck && !direct,
         ...(!lisp && !formalPlan && !workspaceCheck && !direct ? {
+          modulator: process.env.MODKH_MODULATOR !== '0',
+          selfReview: process.env.MODKH_SELF_REVIEW === '1',
           continueText: true,
           recoverOutputLimit: () => ({ instruction: 'Your reply reached the output limit. Continue with one small outstanding action or a concise final answer. Use recorded results. Do not repeat completed or denied operations.' }),
         } : {}),

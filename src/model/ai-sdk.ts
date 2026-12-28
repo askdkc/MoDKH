@@ -179,7 +179,9 @@ export class AiSdkModel implements Model {
     const defaults = harnessProfile(this.id) ? CODEX_62_DEFAULTS : undefined;
     const reasoning = reasoningProviderOptions(this.provider ?? '', req.reasoning ?? defaults?.reasoning, this.id);
     // Only native OpenAI Responses is known to support text.verbosity.
-    const providerOptions = this.provider === 'openai' && (defaults || req.promptCacheKey !== undefined)
+    const providerOptions = this.provider === 'ollama' && req.ollamaResponseSchema
+      ? { ollama: { reasoningEffort: 'none', response_format: { type: 'json_schema', json_schema: { name: 'review', schema: req.ollamaResponseSchema } } } }
+      : this.provider === 'openai' && (defaults || req.promptCacheKey !== undefined)
       ? { openai: {
         ...reasoning?.openai as object,
         ...(defaults ? { textVerbosity: defaults.verbosity } : {}),

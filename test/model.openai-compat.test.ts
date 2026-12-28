@@ -389,3 +389,18 @@ for (const stubborn of [false, true])
       if (!stubborn) assert.match(last.output, /\[exit code: 0\]/);
     },
   );
+
+test('only isolated Ollama review requests carry the response schema', async t => {
+  const server = await startFakeServer();
+  t.after(() => server.close());
+  const model = resolveModel({ provider: 'ollama', model: 'fixture', baseUrl: server.url });
+  const schema = { type: 'object', properties: { verdict: { type: 'string' } } };
+  for (const ollamaResponseSchema of [schema, undefined]) {
+    for await (const _ of model.stream({ messages: [{ role: 'user', content: 'task' }], tools: [], ollamaResponseSchema },
+      AbortSignal.timeout(5000))) { /* drain */ }
+  }
+  assert.equal(server.requests[0]?.body.reasoning_effort, 'none');
+  assert.deepEqual(server.requests[0]?.body.response_format,
+    { type: 'json_schema', json_schema: { name: 'review', schema } });
+  assert.equal(server.requests[1]?.body.response_format, undefined);
+});
