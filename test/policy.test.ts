@@ -423,3 +423,30 @@ test('a second CLI can stop a registered idle chat and block its restart', async
   assert.match(refused.stderr,/停止要求/);
   assert.equal(JSON.parse(cli('resume').stdout).status,'running');
 });
+
+test('two authorized roots share a home but only advance their own job', {skip: !process.env.MODKH_OS_TEST}, async t => {
+  const {queueCommand} = await import('../src/scheduler/worker.ts');
+  const {base,root} = fixture(t);
+  const other = path.join(base,'other');
+  fs.mkdirSync(other);
+  fs.writeFileSync(path.join(other,'only-in-B'),'');
+  const command = 'test -f only-in-B';
+  const plan = path.join(base,'plan.json');
+  fs.writeFileSync(plan,JSON.stringify([command,command]));
+  const profile = JSON.parse(fs.readFileSync(process.env.MODKH_POLICY!,'utf8'));
+  const save = () => fs.writeFileSync(process.env.MODKH_POLICY!,JSON.stringify(profile));
+  profile.rules = ['database.read','database.write'].map(action => ({action,resource:'local',effect:'allow'}));
+  save();
+  const work = () => queueCommand({'@positional':'work',cwd:other,plan});
+  await queueCommand({'@positional':'submit',cwd:root,plan,id:'A',priority:'99'});
+  await queueCommand({'@positional':'submit',cwd:other,plan,id:'B'});
+  await assert.rejects(work(), /Plan exceeds worker grant/);
+  profile.rules.push({action:'file.read',resource:'*',effect:'allow'},
+    {action:'process.exec',resource:JSON.stringify(['sh','.',command]),effect:'allow'});
+  save();
+  const result = await work();
+  assert.ok('id' in result && result.id === 'B' && 'phase' in result && result.phase === 'suspended');
+  assert.deepEqual(await work(), {status:'idle'});
+  const history = await queueCommand({'@positional':'history',cwd:root,id:'A'});
+  assert.ok('events' in history && history.events?.length === 1 && history.events[0].phase === 'queued');
+});

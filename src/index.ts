@@ -19,7 +19,7 @@ const HELP = `modkh ${VERSION} — MoDKH (Mixture of DKH)
       [--routing auto] [--lean PATH] [--stateright PATH]
       [--lean-contract FILE.lean --lean-theorem NAME]
   modkh auth login chatgpt
-  modkh queue submit|work|resume|cancel|reconcile|status|history|stop|restart [--id KEY] [--plan FILE]
+  modkh queue submit|bind|work|resume|cancel|reconcile|status|history|stop|restart [--id KEY] [--plan FILE] [--cwd DIR]
   modkh control status | stop | resume | revoke <agent-id> | acknowledge <worker-id>
   modkh session list
   modkh plugin list | add <directory> | enable <id> | disable <id> | remove <id>

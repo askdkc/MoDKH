@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { execFile, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -13,7 +13,7 @@ import { RunQueue } from '../src/scheduler/queue.ts';
 test('SQLite queue fences takeover, reconciles uncertain effects and drains', t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  const a = new RunQueue(db), b = new RunQueue(db);
+  const a = new RunQueue(db, process.cwd()), b = new RunQueue(db, process.cwd());
   const plan = 'a'.repeat(64);
   const low = a.submit('low', plan, 1);
   assert.equal(a.submit('low', plan, 2).priority, low.priority);
@@ -62,7 +62,7 @@ test('SQLite queue fences takeover, reconciles uncertain effects and drains', t 
 test('reconciliation advances only confirmed checkpoints and completes only at the last step', t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  const queue = new RunQueue(db);
+  const queue = new RunQueue(db, process.cwd());
   const plan = 'c'.repeat(64);
   queue.submit('check', plan, 0);
   const first = queue.claim(plan)!;
@@ -121,7 +121,7 @@ test('reconciliation advances only confirmed checkpoints and completes only at t
 test('confirming an unknown single-step job records one completed step', t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  const queue = new RunQueue(db);
+  const queue = new RunQueue(db, process.cwd());
   const plan = 'e'.repeat(64);
   queue.submit('single', plan, 0);
   const job = queue.claim(plan)!;
@@ -135,7 +135,7 @@ test('confirming an unknown single-step job records one completed step', t => {
 test('no-effect retries the same checkpoint and failed reconciliation ends the job', t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  const queue = new RunQueue(db);
+  const queue = new RunQueue(db, process.cwd());
   const plan = 'f'.repeat(64);
   queue.submit('check', plan, 0);
   const first = queue.claim(plan)!;
@@ -176,13 +176,13 @@ test('concurrent local processes claim and reconcile a persisted SQLite attempt 
   const planFile = join(home, 'plan.json');
   writeFileSync(planFile, contents);
   const control = new Control(home);
-  try { new RunQueue(control.db).submit('race', plan, 50); }
+  try { new RunQueue(control.db, process.cwd()).submit('race', plan, 50); }
   finally { control.db.close(); }
 
   const code = `import { Control } from './src/policy/control.ts';
     import { RunQueue } from './src/scheduler/queue.ts';
     const control = new Control(process.argv[1]);
-    try { console.log(JSON.stringify(new RunQueue(control.db).claim(process.argv[2]) ?? null)); }
+    try { console.log(JSON.stringify(new RunQueue(control.db, process.cwd()).claim(process.argv[2]) ?? null)); }
     finally { control.db.close(); }`;
   const execute = promisify(execFile);
   const workers = await Promise.all(Array.from({ length: 8 }, async () => {
@@ -195,7 +195,7 @@ test('concurrent local processes claim and reconcile a persisted SQLite attempt 
   assert.equal(job.id, 'race');
   const reopened = new Control(home);
   try {
-    const queue = new RunQueue(reopened.db);
+    const queue = new RunQueue(reopened.db, process.cwd());
     reopened.db.exec("UPDATE modkh_queue SET expires=0 WHERE id='race'");
     const key = `${job.id}/${job.step}/${job.owner}`;
     const args = ['src/index.ts', 'queue', 'reconcile', '--id', job.id, '--plan', planFile, '--key', key, '--outcome', 'completed'];
@@ -239,4 +239,70 @@ test('removed service options cannot accidentally stop the local queue or chat',
       assert.equal(existsSync(join(home, 'control.sqlite')), false);
     }
   }
+});
+
+test('same plan in two roots isolates selection, leases and recovery', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'queue-roots-'));
+  const db = new DatabaseSync(':memory:');
+  t.after(() => { db.close(); rmSync(dir, {recursive:true, force:true}); });
+  mkdirSync(join(dir, 'a'));
+  mkdirSync(join(dir, 'b'));
+  symlinkSync(join(dir, 'a'), join(dir, 'alias'));
+  const a = new RunQueue(db, join(dir, 'a')), b = new RunQueue(db, join(dir, 'b'));
+  const alias = new RunQueue(db, join(dir, 'alias'));
+  const plan = 'a'.repeat(64);
+  a.submit('A', plan, 99);
+  assert.equal(alias.submit('A', plan, 0).priority, 99);
+  assert.throws(() => b.submit('A', plan, 99), /workspace/);
+  assert.deepEqual(b.cancel('A'), []);
+  assert.equal(b.claim(plan), undefined);
+  b.submit('B', plan, 0);
+  assert.equal(b.claim(plan, 'A'), undefined);
+  assert.equal(b.claim(plan)?.id, 'B');
+  const job = alias.claim(plan)!;
+  assert.equal(b.renew(job), false);
+  assert.throws(() => b.finish(job, 'completed', 'wrong'), /lease/);
+  a.finish(job, 'unknown', 'uncertain');
+  const key = 'A/0/' + job.owner;
+  const before = a.history('A');
+  assert.throws(() => b.reconcile('A', plan, key, 'completed', 2), /mismatch/);
+  assert.deepEqual(a.history('A'), before);
+  a.reconcile('A', plan, key, 'completed', 2);
+  assert.throws(() => b.resume('A'), /Not resumable/);
+  assert.equal(alias.resume('A').step, 1);
+  assert.ok(a.history('A').every(event => event.workspace === a.workspace));
+});
+
+test('legacy attempts remain unbound until explicit stopped migration, with history preserved', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const plan = 'c'.repeat(64);
+  db.exec(`CREATE TABLE modkh_queue(id TEXT PRIMARY KEY, plan TEXT, priority INTEGER,
+    phase TEXT, step INTEGER, owner TEXT, generation INTEGER, expires INTEGER, created INTEGER, result TEXT, stop INTEGER);
+    CREATE TABLE modkh_queue_events(seq INTEGER PRIMARY KEY, job TEXT, at INTEGER DEFAULT (unixepoch()),
+      previous TEXT, phase TEXT, step INTEGER, checkpoint INTEGER, owner TEXT, stop INTEGER, result TEXT);
+    INSERT INTO modkh_queue VALUES ('old','${plan}',1,'running',1,'attempt',0,0,1,'',0),
+      ('ready','${plan}',1,'queued',0,'',0,0,1,'',0);
+    INSERT INTO modkh_queue_events VALUES (42,'old',1,'queued','running',1,1,'attempt',0,NULL);
+    CREATE TRIGGER modkh_queue_changed AFTER UPDATE ON modkh_queue
+      BEGIN SELECT RAISE(ABORT,'obsolete trigger'); END`);
+  const q = new RunQueue(db, '.');
+  assert.equal(q.claim(plan), undefined);
+  assert.throws(() => q.submit('ready', plan, 1));
+  assert.throws(() => q.reconcile('old', plan, 'old/1/attempt', 'completed', 2));
+  assert.throws(() => q.bindLegacy('old', plan));
+  assert.equal(q.halt().status, 'draining');
+  assert.throws(() => q.bindLegacy('old', 'd'.repeat(64)));
+  assert.equal(q.bindLegacy('old', plan).phase, 'unknown');
+  assert.throws(() => q.bindLegacy('old', plan));
+  assert.throws(() => db.exec("UPDATE modkh_queue SET workspace=NULL WHERE id='old'"));
+  const reopened = new RunQueue(db, '.');
+  assert.deepEqual(reopened.history('old').map(e => [e.seq,e.workspace,e.phase,e.result]), [
+    [42,null,'running',null], [43,null,'unknown',null], [44,q.workspace,'unknown',null],
+  ]);
+  assert.throws(() => reopened.restart());
+  assert.equal(reopened.reconcile('old', plan, 'old/1/attempt', 'completed', 2).step, 2);
+  reopened.bindLegacy('ready', plan);
+  reopened.restart();
+  assert.equal(reopened.claim(plan)?.id, 'ready');
 });

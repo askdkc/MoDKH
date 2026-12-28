@@ -17,7 +17,7 @@ export async function queueCommand(args: Record<string, string | undefined>) {
   try {
     const action = args['@positional'];
     if (['submit','work','resume','restart'].includes(action ?? '')) local.assertRunning();
-    const plan = ['submit','work','reconcile'].includes(action ?? '') ? readFileSync(args.plan ?? '', 'utf8') : '';
+    const plan = ['submit','work','reconcile','bind'].includes(action ?? '') ? readFileSync(args.plan ?? '', 'utf8') : '';
     const root = realpathSync(args.cwd ?? '.');
     const digest = sha256(plan);
     if (action === 'work') {
@@ -25,7 +25,7 @@ export async function queueCommand(args: Record<string, string | undefined>) {
       if (!worker.profile || !worker.allows({ action: 'database.read', resource: 'local' }) ||
           !worker.allows({ action: 'database.write', resource: 'local' })) throw Error('Queue access denied');
     }
-    const queue = new RunQueue(local.db);
+    const queue = new RunQueue(local.db, root);
     const id = args.id ?? '';
     switch (action) {
       case 'history': return { id, events: queue.history(id) };
@@ -38,6 +38,10 @@ export async function queueCommand(args: Record<string, string | undefined>) {
     const steps = JSON.parse(plan);
     if (!Array.isArray(steps) || !steps.length || steps.length > 1000 ||
         !steps.every(command => agentStep(command) || (typeof command === 'string' && command.trim() && command.length <= 32768))) throw Error('Invalid command plan');
+    if (action === 'bind') {
+      if (!args.cwd) throw Error('Legacy binding requires explicit --cwd');
+      return queue.bindLegacy(id, digest);
+    }
     if (action === 'reconcile') return queue.reconcile(id, digest, args.key ?? '', args.outcome ?? '', steps.length);
     if (action === 'submit') return queue.submit(id, digest, Number(args.priority ?? 0));
     if (action !== 'work') throw Error('Invalid queue command');
@@ -49,7 +53,7 @@ export async function queueCommand(args: Record<string, string | undefined>) {
       if ('model' in call ? !host.allows({action:'agent.spawn',resource:'worker'}) :
           !treeReadable(host.profile) || !host.allows(operation(call, root))) throw Error('Plan exceeds worker grant');
     }
-    const job = queue.claim(digest);
+    const job = queue.claim(digest, args.id);
     if (!job) return { status: 'idle' };
     settled = false;
     const stop = new AbortController();

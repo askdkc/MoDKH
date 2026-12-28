@@ -140,6 +140,30 @@ modkh queue resume --id ID
 
 `completed` は照合した工程の成功を確定し、`step` を 1 進めます。残りの工程があれば `suspended` になり、`resume` 後の `work` は次の工程を実行します。最終工程ならジョブも `completed` になります。`failed` はその工程でジョブを終了します。副作用がなかったと確認できた場合は `no-effect` を指定し、`resume` 後の `work` で同じ工程を再試行できます。外部サービスの冪等性や exactly-once 実行を保証する仕組みではありません。
 
+### 作業ディレクトリの照合と旧ジョブの移行
+
+投入時と実行時に同じ `--cwd DIR` を指定します。省略時は現在のディレクトリです。実パスの SHA-256（入力は `JSON.stringify(['modkh.workspace.v1', realpathSync(cwd)])`）を `workspace` に保存します。同じ実パスの別名は一致し、別の worktree は区別されます。同じ場所でのディレクトリの置き換えや内容の変化は検知できません。
+
+ID はホーム全体で一意です。同じ ID の再投入は計画と workspace が両方一致する場合に限ります。`work --id ID` は対象をさらに限定します。省略時は一致するジョブを優先度順に取得します。`resume`、`reconcile`、`cancel` にも同じ cwd が必要です。閲覧、期限切れの検出、停止と再起動はホーム全体が対象です。ワーカーの権限は従来どおり実行時に検査します。DB を直接変更できるユーザー間の隔離には使用できません。
+
+1. 新規投入と自動起動を止め、進行中の操作を確認して旧版で `modkh queue stop` を実行します。全プロセスを終了し、SQLite のバックアップ機能で control.sqlite を保全します。旧版は workspace を検査しないため、全ワーカーを同時に更新します。
+2. 新版の `modkh queue status` がスキーマを更新します。既存のジョブと履歴では workspace が NULL です。status の jobs は最大 1000 件なので、全件の確認には次の読み取り専用クエリを使います。
+
+   ```sh
+   sqlite3 -readonly "$MODKH_HOME/control.sqlite" 'SELECT id,plan,phase,step,owner FROM modkh_queue WHERE workspace IS NULL'
+   ```
+
+3. 投入記録や実行ログで元の作業場所と過去の各工程の実行先を確認します。計画、現在地、旧履歴だけからは確定できません。終了済みの行はそのまま残します。確認できた未終了ジョブだけを停止中に一度だけ紐づけます。
+
+   ```sh
+   modkh queue bind --id ID --plan FILE --cwd DIR
+   modkh queue history --id ID
+   ```
+
+   bind は元の計画を照合し、同じ phase の履歴を 1 件追加します。過去のイベント、step、owner、結果、停止フラグは保持します。running は紐づけできません。旧プロセスの終了を確認し、期限後に status で unknown へ移します。
+4. unknown と reconciling は、実際の実行先と副作用を調査し、上記の reconcile に `--cwd DIR` を付けて確定します。不明な場合は保留します。未確定の試行が残る間はホーム全体の restart が禁止されます。根拠のない no-effect や新 ID での再投入は避けます。
+5. `modkh queue restart` 後、queued はそのまま取得できます。suspended と retryable は `modkh queue resume --id ID --cwd DIR` で再開します。未割り当ての行は取得されません。
+
 ## 検証方法と運用上の限界
 
 ```sh
