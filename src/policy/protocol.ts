@@ -1,3 +1,4 @@
+import { macDirectory } from '../mac.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ToolError, type ToolCall } from '../agent/types.ts';
@@ -30,6 +31,7 @@ export function loadProfile(root: string): Profile | undefined {
   const file = process.env.MODKH_POLICY;
   if (file === undefined) return;
   if (!path.isAbsolute(file) || !outsideWorkspace(root, file) || !outsideWorkspace(root, configDir())) invalid();
+  if (macDirectory && !outsideWorkspace(root, macDirectory)) invalid();
   if (process.env.MODKH_POLICY_DIR && !outsideWorkspace(root, process.env.MODKH_POLICY_DIR)) invalid();
   const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
   const keys = ['expires','tokens','costMicros','microsPerToken','maxChildren'];

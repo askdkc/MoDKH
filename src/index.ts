@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // modkh — MoDKH (Mixture of DKH)
 
+import { argumentRoles, macDirectory } from './mac.ts';
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -76,44 +77,54 @@ export interface ParsedInvocation {
   args: Record<string, string | undefined>;
 }
 
-/**
- * 引数を解釈する。最初の非フラグ引数がコマンド。
- * コマンドがない(引数なし、または --cwd 等のフラグのみ)場合は chat を既定とする。
- */
-export function parseInvocation(argv: readonly string[]): ParsedInvocation {
-  const args: Record<string, string | undefined> = {};
-  let positional: string[] = [];
-  let cmd: string | undefined;
+function portableRoles(argv: readonly string[]): string[] {
+  const roles: string[] = [];
+  let command = false;
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === '--help' || a === '-h') {
-      args['help'] = 'true';
-    } else if (a === '--version' || a === '-v') {
-      args['version'] = 'true';
-    } else if (a === '--install-lean') {
-      args['install-lean'] = 'true';
-    } else if (a === '--apikey' || a?.startsWith('--apikey=')) {
-      const key = a === '--apikey' ? argv[++i] : a.slice('--apikey='.length);
-      if (!key?.trim() || (a === '--apikey' && key.startsWith('--'))) {
-        throw new Error('--apikey に API キーを指定してください');
-      }
-      args.apikey = key.trim();
-    } else if (a?.startsWith('--')) {
-      const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith('--')) {
-        args[a.slice(2)] = next;
-        i++;
-      } else {
-        args[a.slice(2)] = 'true';
-      }
-    } else if (cmd === undefined) {
-      cmd = a;
+    const arg = argv[i];
+    const value = argv[i + 1] !== undefined && !argv[i + 1].startsWith('--');
+    if (arg === '--help' || arg === '-h') roles.push('help');
+    else if (arg === '--version' || arg === '-v') roles.push('version');
+    else if (arg === '--install-lean') roles.push('install-lean');
+    else if (arg.startsWith('--apikey=')) roles.push('attached');
+    else if (arg.startsWith('--')) {
+      if (arg === '--apikey') roles.push(value ? 'key' : 'missing');
+      else roles.push(value ? 'pair' : 'flag');
+      if (value) i++;
     } else {
-      positional = [...positional, a];
+      roles.push(command ? 'positional' : 'command');
+      command = true;
     }
   }
+  return roles;
+}
+
+export function parseInvocation(argv: readonly string[]): ParsedInvocation {
+  const roles = macDirectory ? argumentRoles(argv) : portableRoles(argv);
+  const args: Record<string, string | undefined> = {};
+  const positional: string[] = [];
+  let cmd = 'chat';
+  let i = 0;
+  for (const role of roles) {
+    const arg = argv[i++];
+    switch (role) {
+      case 'help': case 'version': case 'install-lean': args[role] = 'true'; break;
+      case 'key': case 'attached': case 'missing': {
+        const key = role === 'key' ? argv[i++] : arg.slice('--apikey='.length);
+        if (!key?.trim()) throw Error('--apikey に API キーを指定してください');
+        args.apikey = key.trim();
+        break;
+      }
+      case 'flag': args[arg.slice(2)] = 'true'; break;
+      case 'pair': args[arg.slice(2)] = argv[i++]; break;
+      case 'command': cmd = arg; break;
+      case 'positional': positional.push(arg); break;
+      default: throw Error('不明な引数の種類です');
+    }
+  }
+  if (i !== argv.length) throw Error('引数の解析に失敗しました');
   args['@positional'] = positional.join(' ');
-  return { cmd: cmd ?? 'chat', args };
+  return { cmd, args };
 }
 
 export function main(argv: readonly string[]): void {

@@ -1,3 +1,4 @@
+import { turnDecision } from '../mac.ts';
 import { formalDispatchOrder } from '../subagents/request.ts';
 import { TurnToolRecords, type CandidateRecord, type ToolRecording } from './tool-recording.ts';
 import { streamWithReconnect } from '../model/reconnect.ts';
@@ -470,14 +471,14 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
       append({ role: 'tool', results });
       for (const result of results) opts.hooks?.onToolResult?.(result);
     };
-    const interrupted = opts.signal.aborted || stopReason === 'aborted';
-    if (interrupted || stopReason === 'error' || stopReason === undefined || stopReason === 'length') {
+    const turnAction = turnDecision(stopReason, opts.signal.aborted, calls.length, reporting);
+    if (turnAction === 'interrupt' || turnAction === 'error' || turnAction === 'length') {
       candidates.forEach((candidate, index) => {
         if (index < calls.length) candidate.expectReceipt(messages.length, index);
         candidate.emit('not-executed', 'response_interrupted');
       });
       if (calls.length) skipCalls(calls, '応答が中断・失敗したため実行していない');
-      if (!interrupted && stopReason === 'length') {
+      if (turnAction === 'length') {
         const terminal = opts.terminalToolBlock?.();
         if (terminal) return { outcome: 'error', errorMessage: terminal };
         if (canRetryAnswer() && !requestedVisibleAnswer && !toolInputStarted && !recoveredReceipts && !calls.length && !truncatedResponse && turn + 1 < maxTurns) {
@@ -509,7 +510,7 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
         }
         return { outcome: 'error', errorMessage: 'モデル応答は未完了: length' };
       }
-      return interrupted ? { outcome: 'interrupted' }
+      return turnAction === 'interrupt' ? { outcome: 'interrupted' }
         : { outcome: 'error', errorMessage: errorMessage ?? 'モデル応答が終了イベントなしで切れた' };
     }
     if (privateReplay && continuation) continuationState.set(response, { model: opts.model, value: continuation });
@@ -523,7 +524,7 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
       append({ role: 'assistant', content: text });
       stopReason = 'stop';
     }
-    if (calls.length === 0 || reporting) {
+    if (turnAction === 'answer') {
       // A job that settled while this answer was streaming still owes the model a report.
       // Yield one more step instead of closing the turn on an unread completion.
       const children = opts.subagents?.takeNotices() ?? [];

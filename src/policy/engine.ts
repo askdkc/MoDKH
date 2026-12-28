@@ -1,3 +1,4 @@
+import { macDirectory } from '../mac.ts';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
@@ -69,5 +70,5 @@ export class PolicyEngine {
 
 let engine: PolicyEngine | undefined;
 export function policy(): PolicyEngine {
-  return engine ??= new PolicyEngine(process.env.MODKH_POLICY_DIR);
+  return engine ??= new PolicyEngine(process.env.MODKH_POLICY_DIR ?? macDirectory);
 }

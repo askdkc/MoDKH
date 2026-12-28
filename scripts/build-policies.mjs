@@ -6,7 +6,9 @@ import { join, resolve } from 'node:path';
 const policies = ['acceptance', 'audit-policy', 'authorization', 'budget', 'capability', 'delegation',
   'emergency-stop', 'information-flow', 'lease', 'lifecycle', 'memory-policy', 'recovery', 'scheduler'];
 const compiler = process.env.LISPECT || 'lispect';
-const destination = resolve(process.env.MODKH_POLICY_DIR ?? 'dist/policies');
+const mac = process.argv.includes('--mac');
+const destination = resolve(mac ? 'dist/mac' : process.env.MODKH_POLICY_DIR ?? 'dist/policies');
+if (mac) policies.push('turn');
 const revision = process.env.REVIEWED_COMMIT;
 const hash = file => createHash('sha256').update(readFileSync(file)).digest('hex');
 if (revision !== undefined && !/^[0-9a-f]{40}$/.test(revision)) throw Error('Expected reviewed commit SHA');
@@ -14,7 +16,7 @@ if (process.argv.includes('--regression') && !revision) throw Error('REVIEWED_CO
 mkdirSync(destination, { recursive: true, mode: 0o700 });
 const manifest = {};
 for (const name of policies) {
-  const source = 'native/lispect/' + name + '.lisp';
+  const source = name === 'turn' ? 'native/mac/turn.lisp' : 'native/lispect/' + name + '.lisp';
   const requirements = 'contracts/' + name + '.checks';
   const baseline = revision ? ['--baseline', revision] : ['--baseline-file', source];
   const report = JSON.parse(execFileSync(compiler, ['--json', 'validate', ...baseline, '--requirements', requirements, source],
@@ -27,5 +29,10 @@ for (const name of policies) {
   if (!native?.passed || native.sha256 !== hash(file)) throw Error('Executable differs from verified candidate: ' + name);
   manifest[name] = native.sha256;
   console.log(name, revision ?? 'initial contract checks only', report.checks.length);
+}
+if (mac) {
+  const file = join(destination, 'invocation');
+  execFileSync(compiler, ['build', 'native/mac/invocation.lisp', '-o', file], { timeout: 90000 });
+  manifest.invocation = hash(file);
 }
 writeFileSync(join(destination, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 });

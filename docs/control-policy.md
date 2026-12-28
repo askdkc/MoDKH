@@ -9,9 +9,11 @@
 | 設定 | 効果 |
 |---|---|
 | `MODKH_POLICY=/absolute/profile.json` | 保護モード。操作の許可リスト、予算、期限、子への委譲、隔離を有効にします。未対応のモデルツールは拒否します。 |
-| `MODKH_POLICY_DIR=/absolute/policies` | 検証済み Lispect 実行ファイルを呼び出します。ハッシュ、終了状態、出力、ホスト判定のいずれかが合わなければ拒否します。未指定時は TypeScript だけで判定します。 |
+| `MODKH_POLICY_DIR=/absolute/policies` | 検証済み Lispect 実行ファイルを呼び出します。ハッシュ、終了状態、出力、ホスト判定のいずれかが合わなければ拒否します。未指定時は Apple Silicon の配布版では同梱の Lispect を使い、それ以外では TypeScript で判定します。 |
 | `MODKH_SANDBOX=native` | シェルと固定検証を OS で隔離します。保護モードの既定値です。単独指定も可能です。 |
 | `MODKH_SANDBOX=vm` | 管理者が用意した Linux VM 内の Docker を使用します。下記の追加設定が必要です。 |
+
+Apple Silicon 版の引数解析とターン判定は常に同梱の実行ファイルを使います。`MODKH_POLICY_DIR` で差し替える対象は従来の13件の実行制御です。`contracts/turn.checks` では、モデルが正常に応答を終え、ツール要求があり、キャンセル中でも報告中でもない場合に限って実行に進むことを検証します。引数解析は入出力テストの対象です。
 
 ## 契約のビルド
 

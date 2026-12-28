@@ -2,7 +2,15 @@
 
 MoDKH（Mixture of DKH）は、Common Lispで専門エージェントを定義し、コードの調査・編集・検証を委譲できるコーディングハーネスです。
 
-[実行制御の設定と検証](docs/control-policy.md)では、Lispect の契約、保護モード、編集排他、緊急停止、永続キューの使い方を説明します。保護モードと Lispect の実行には明示的な設定が必要です。
+[実行制御の設定と検証](docs/control-policy.md)では、Lispect の契約、保護モード、編集排他、緊急停止、永続キューの使い方を説明します。保護モードは明示的に有効にします。
+
+## Mac版（Apple Silicon）
+
+配布版の `modkh` は、[Lispect のコード](native/mac)でコマンドライン引数を解析し、モデルの応答ごとにツール実行、回答、中断、出力上限、エラーを判定します。[13種類の実行制御](native/lispect)も標準で Lispect を使います。端末表示、モデル接続、ツールの実行は Node.js が担当します。
+
+Apple Silicon 用の配布物は arm64 の Node.js を使って Mac でビルドしてください。ビルドには `lispect`（または環境変数 `LISPECT` で指定した実行ファイル）と Z3 が必要です。`npm run build` と `npm pack` は契約を検証し、実行ファイルとハッシュ一覧を `dist/mac/` に生成します。インストール先にコンパイラは不要です。
+
+ビルド後は `node dist/index.js --version` で起動を、`node --test test/mac.test.mjs` で判定結果を確認できます。`node src/index.ts` での開発実行と Intel Mac、Linux では TypeScript 版を使います。
 
 ## インストール
 

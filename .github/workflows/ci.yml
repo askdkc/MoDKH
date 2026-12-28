@@ -56,11 +56,6 @@ jobs:
           node src/index.ts lean status
       - name: 委譲チェーンの包含を Lean で証明
         run: ELAN_HOME="$PWD/.modkh/elan" .modkh/elan/bin/lean -DwarningAsError=true contracts/Delegation.lean
-      - name: 型検査とビルド
-        run: |
-          npm run typecheck
-          npm run build
-          node scripts/verify-skill-package.mjs
       - name: StaterightのRust toolchain
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - name: 前鬼Stateright（実検証・自動登録・導入）
@@ -74,6 +69,11 @@ jobs:
         if: runner.os == 'macOS'
         uses: ./.github/actions/lispect
         timeout-minutes: 20
+      - name: 型検査とビルド
+        run: |
+          npm run typecheck
+          npm run build
+          node scripts/verify-skill-package.mjs
       - name: オフライン回帰テストと後鬼の実検証
         shell: bash
         run: |

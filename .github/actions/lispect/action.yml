@@ -26,6 +26,8 @@ runs:
         set -euo pipefail
         export PATH="$(brew --prefix coreutils)/libexec/gnubin:$PATH"
         export LISPECT="$RUNNER_TEMP/lispect/target/arm64/lispect"
+        echo "LISPECT=$LISPECT" >> "$GITHUB_ENV"
+        echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
         export MODKH_POLICY_DIR="$RUNNER_TEMP/policies"
         if [[ "$BASE" =~ ^[0-9a-f]{40}$ && "$BASE" != 0000000000000000000000000000000000000000 ]]; then
           git cat-file -e "$BASE^{commit}"
