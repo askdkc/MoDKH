@@ -444,6 +444,8 @@ test('two authorized roots share a home but only advance their own job', {skip: 
   profile.rules.push({action:'file.read',resource:'*',effect:'allow'},
     {action:'process.exec',resource:JSON.stringify(['sh','.',command]),effect:'allow'});
   save();
+  // A mismatched ID must not fall back to the eligible B job.
+  assert.deepEqual(await queueCommand({'@positional':'work',cwd:other,plan,id:'A'}), {status:'idle'});
   const result = await work();
   assert.ok('id' in result && result.id === 'B' && 'phase' in result && result.phase === 'suspended');
   assert.deepEqual(await work(), {status:'idle'});

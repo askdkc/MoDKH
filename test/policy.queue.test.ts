@@ -266,6 +266,7 @@ test('same plan in two roots isolates selection, leases and recovery', t => {
   const key = 'A/0/' + job.owner;
   const before = a.history('A');
   assert.throws(() => b.reconcile('A', plan, key, 'completed', 2), /mismatch/);
+  assert.throws(() => b.reconcile('A', plan, key, 'no-effect', 2), /mismatch/);
   assert.deepEqual(a.history('A'), before);
   a.reconcile('A', plan, key, 'completed', 2);
   assert.throws(() => b.resume('A'), /Not resumable/);
