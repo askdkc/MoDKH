@@ -126,6 +126,7 @@ test('dragging past the top edge keeps selecting across older pages', async () =
     const prompt = ui.next(AbortSignal.timeout(5000));
     ui.write('▶ You: start\n', 'user');
     for (let i = 0; i < 40; i++) ui.write(`行 ${i}\n`, 'answer');
+    ui.flushAnswer(); // 応答末尾の保留フレームを確定してから選択位置を決める。
     const rows = screenFrom(screen, output.rows);
     const start = rows.findIndex(row => row.startsWith('行 39')) + 1;
     assert.ok(start > 0, 'the newest line is on screen');

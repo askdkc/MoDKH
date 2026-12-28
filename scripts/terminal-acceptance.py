@@ -43,7 +43,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         last = body['messages'][-1]['content']
         text = 'TUI_RESPONSE_OK' if last != 'slow' else 'WAITING_FOR_STOP'
-        chunks = [({'role': 'assistant', 'content': text}, None)]
+        # Split the final word across frames, including the interrupted response.
+        chunks = [({'role': 'assistant', 'content': text[:-2]}, None),
+                  ({'content': text[-2]}, None), ({'content': text[-1]}, None)]
         if last != 'slow':
             chunks.append(({}, 'stop'))
         try:
@@ -182,6 +184,8 @@ with tempfile.TemporaryDirectory(prefix='modkh-pty-') as home:
         assert len(sessions) == 1
         journal = sessions[0].read_text()
         assert journal.count('こんにちは') == 1, journal
+        for expected in ('TUI_RESPONSE_OK', 'WAITING_FOR_STOP'):
+            assert journal.count(expected) == 1, journal
         assert len(requests) == 2, requests
         print('PTY_ACCEPTANCE_OK: centered blue welcome, completion, seven providers, search, connect, streamed response, Stop, Esc, resize, cleanup')
     finally:

@@ -47,6 +47,7 @@ export interface ChatTerminal {
   choose(title: string, choices: readonly Choice[], query?: string): Promise<string | null>;
   /** Show a read-only page, returning when it is dismissed (or printed in line mode). */
   showPage(title: string, text: string): Promise<void>;
+  flushAnswer?(): void;
   setModel(model: string | null): void;
   setActivity?(activity: string | null, placement?: 'hint'): void;
   setTurnToolCount?(count: number): void;
@@ -191,6 +192,8 @@ const SIDEBAR_WIDTH = 36;
  * フレームは最速でもこの間隔に1回だけ描く。
  */
 const REASONING_FRAME_MS = 50;
+/** 本文は最初の断片を即時表示し、通常の端末では後続を約1フレームにまとめる。 */
+const ANSWER_FRAME_MS = 16;
 /** 端末がまだこの量を書き出せていない間は、次のライブフレームを足さない。 */
 const REASONING_OUTPUT_BUDGET = 64 * 1024;
 /** ライブ表示に保持する推論の末尾。古い部分は捨て、直近だけを描く。 */
@@ -200,7 +203,7 @@ const REASONING_BUFFER = 20_000;
  * 1行が極端に長い応答でも、1フレームのコストを一定に保つ。
  */
 const PARTIAL_PREVIEW = 20_000;
-/** 1回の書き込みがこれ以上かかる端末では、本文のフレームをまとめて入力の反応を優先する。 */
+/** 書き込み時間の移動平均がこの値を超えたら、本文も推論と同じ間隔に落とす。 */
 const SLOW_OUTPUT_MS = 8;
 
 /**
@@ -332,8 +335,9 @@ export class TerminalUI implements ChatTerminal {
   /** 次に推論フレームを描いてよい時刻と、待機中の1回だけのフレーム。 */
   private reasoningFrameAt = 0;
   private reasoningTimer?: NodeJS.Timeout;
-  /** 応答本文のデルタも同じ間隔でまとめる。 */
-  private streamFrameAt = 0;
+  /** 初回の本文は待たせず、後続だけをまとめる。 */
+  private streamFrameAt = -Infinity;
+  private answerDirty = false;
   private streamTimer?: NodeJS.Timeout;
   private readonly clipboardReader: ClipboardReader;
   private hiddenCompletion = false;
@@ -417,10 +421,20 @@ export class TerminalUI implements ChatTerminal {
 
   write(text: string, kind: TranscriptKind = 'system'): void {
     this.appendTranscript(text, kind);
-    // 本文は書いた時点で表示する。ただし端末への書き込み自体が遅いときは
-    // 1フレームにまとめ、入力のエコーがその後ろで待たされないようにする。
-    if (kind === 'answer' && this.slowOutput()) { this.requestStreamFrame(); return; }
+    if (kind === 'answer') {
+      if (!text) return;
+      this.answerDirty = true;
+      this.requestStreamFrame();
+      return;
+    }
+    this.streamFrameAt = -Infinity;
     this.render();
+  }
+
+  flushAnswer(): void {
+    this.cancelStreamFrame();
+    if (this.answerDirty) this.render();
+    this.streamFrameAt = -Infinity;
   }
 
   /** 書き込みが遅い端末か。TTY への書き込みは同期なので、所要時間で判断する。 */
@@ -433,10 +447,11 @@ export class TerminalUI implements ChatTerminal {
    * 並ばされるのを避け、間隔が空いていればすぐ描く。
    */
   private requestStreamFrame(): void {
-    if (this.closed || this.streamTimer) return;
-    const wait = Math.max(0, this.streamFrameAt + REASONING_FRAME_MS - performance.now());
-    if (wait === 0 && !this.outputBackedUp()) { this.streamFrameAt = performance.now(); this.render(); return; }
-    this.scheduleStreamFrame(wait);
+    if (this.closed || this.outputGone || this.streamTimer) return;
+    const interval = this.slowOutput() ? REASONING_FRAME_MS : ANSWER_FRAME_MS;
+    const wait = Math.max(0, this.streamFrameAt + interval - performance.now());
+    if (wait === 0 && !this.outputBackedUp()) { this.render(); return; }
+    this.scheduleStreamFrame(this.outputBackedUp() ? REASONING_FRAME_MS : Math.ceil(wait));
   }
 
   /** 端末が追いつくまで待ってから描く。描き漏らさず、待ち続けもしない。 */
@@ -445,7 +460,6 @@ export class TerminalUI implements ChatTerminal {
       this.streamTimer = undefined;
       if (this.closed) return;
       if (this.outputBackedUp()) { this.scheduleStreamFrame(REASONING_FRAME_MS); return; }
-      this.streamFrameAt = performance.now();
       this.render();
     }, wait);
     this.streamTimer.unref();
@@ -1203,10 +1217,17 @@ export class TerminalUI implements ChatTerminal {
    * 会話の始まり(`▶`)を検出したら、それ以降の行を広めの幅で折り返す。
    */
   private appendTranscript(text: string, kind: TranscriptKind): void {
-    let source = (this.partial + text).replace(/\r\n?/g, '\n');
+    // 既存の partial は正規化済み。改行のない断片では古い部分を走査しない。
+    const chunk = text.replace(/\r\n?/g, '\n');
+    let source = this.partial + chunk;
     let lineKind = this.partial ? this.partialKind : kind;
     if (kind === 'user') this.usageVisible = true;
     if (kind === 'user' || /(^|\n)▶/.test(text) || /https:\/\//.test(text)) this.started = true;
+    if (!chunk.includes('\n')) {
+      this.partial = source;
+      this.partialKind = lineKind;
+      return;
+    }
     for (;;) {
       const at = source.indexOf('\n');
       if (at < 0) {
@@ -1279,6 +1300,12 @@ export class TerminalUI implements ChatTerminal {
   private render = (): void => {
     // Keep mouse coordinates stable while a response is still streaming under the drag.
     if (this.closed || this.outputGone || this.page || this.history || this.drag) return;
+    // キー入力などによる描画でも保留中の本文が反映される。
+    if (this.answerDirty) {
+      this.cancelStreamFrame();
+      this.answerDirty = false;
+      this.streamFrameAt = performance.now();
+    }
     const rows = this.rows();
     const columns = this.columns();
     const width = this.started ? this.width() : Math.max(8, Math.min(columns - 4, 80));
@@ -1624,6 +1651,11 @@ export class TerminalUI implements ChatTerminal {
     this.dismissPage();
     this.leaveHistory(false);
     this.cancelDrag();
+    if (!this.outputGone) {
+      // ライブ領域を消す前に、改行のない本文もスクロールバックへ送る。
+      if (this.partial && this.partialKind === 'answer') this.appendTranscript('\n', 'answer');
+      if (this.queue.length || this.answerDirty) this.render();
+    }
     this.closed = true;
     if (this.mouseInput) {
       this.input.off('data', this.mouseInput.write);

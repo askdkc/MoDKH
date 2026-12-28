@@ -551,6 +551,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
     const onSigint = () => {
       aborted = true;
       ac.abort();
+      ui.flushAnswer?.();
       approval.interrupt();
     };
     enforcement.check();
@@ -698,6 +699,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
           if (status === 'unavailable') ui.write('\n（独立レビューの判定を取得できませんでした）\n');
         },
         onModelRequest: (request: ModelRequest) => {
+          ui.flushAnswer?.();
           requestStart = toolDisplay.size;
           if (predictLocalInput) previousPromptEstimate = estimatePromptTokens(request.messages, request.system, request.tools);
           lastContextTokens = undefined;
@@ -967,6 +969,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
       }
       restoreFollowups();
       // 本作業の証拠と状態を先に確定する。メモリ保存はこれを変更しない。
+      ui.flushAnswer?.();
       ui.setReasoning?.(null);
       checkpoint();
       session.setStatus(outcome.outcome, outcome.errorMessage);
@@ -1005,6 +1008,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
       }
 
     } finally {
+      ui.flushAnswer?.();
       activeTool = null;
       activeUserRequest = undefined;
       try { await subagents.cancelAll('Parent turn ended'); }

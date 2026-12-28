@@ -597,3 +597,62 @@ for (const width of [40, 72, 120])
         t.ui.close();
       }
     });
+
+test('first answer paints immediately, flush consumes the burst and resets the next request', context => {
+  context.mock.method(performance, 'now', () => 0);
+  const t = terminal();
+  try {
+    t.ui.write('▶ You: test\n', 'user');
+    t.ui.write('FIRST', 'answer');
+    assert.match(t.text(), /FIRST/);
+    const before = t.raw();
+    t.ui.write('SECOND', 'answer');
+    assert.equal(t.raw(), before);
+    t.ui.flushAnswer();
+    assert.match(t.text(), /FIRSTSECOND/);
+    t.ui.write('THIRD', 'answer');
+    assert.match(t.text(), /FIRSTSECONDTHIRD/);
+  } finally { t.ui.close(); }
+});
+
+test('a trailing answer paints without another delta', context => {
+  context.mock.method(performance, 'now', () => 0);
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const t = terminal();
+  try {
+    t.ui.write('▶ You: test\n', 'user');
+    t.ui.write('先頭', 'answer');
+    t.ui.write('末尾', 'answer');
+    context.mock.timers.tick(15);
+    assert.doesNotMatch(t.text(), /末尾/);
+    context.mock.timers.tick(1);
+    assert.match(t.text(), /先頭末尾/);
+  } finally { t.ui.close(); }
+});
+
+test('close commits an unterminated answer before erasing live rows', () => {
+  const t = terminal();
+  t.ui.write('▶ You: test\n', 'user');
+  t.ui.write('FIRST', 'answer');
+  t.ui.write('LAST', 'answer');
+  t.ui.close();
+  assert.match(t.text(), /FIRSTLAST/);
+});
+
+test('backpressure retries a single answer frame when the terminal catches up', context => {
+  context.mock.method(performance, 'now', () => 0);
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const t = terminal();
+  try {
+    t.ui.write('▶ You: test\n', 'user');
+    let buffered = 70_000;
+    Object.defineProperty(t.output, 'writableLength', { get: () => buffered, configurable: true });
+    t.ui.write('待機', 'answer');
+    t.ui.write('解除', 'answer');
+    context.mock.timers.tick(50);
+    assert.doesNotMatch(t.text(), /待機解除/);
+    buffered = 0;
+    context.mock.timers.tick(50);
+    assert.match(t.text(), /待機解除/);
+  } finally { t.ui.close(); }
+});
