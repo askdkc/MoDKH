@@ -9,7 +9,7 @@ export const macDirectory = process.platform === 'darwin' && process.arch === 'a
   ? fileURLToPath(new URL('./mac/', import.meta.url)) : undefined;
 
 let hashes: Record<string, string> | undefined;
-function run(name: 'invocation' | 'turn', args: string[], input = ''): string {
+function run(name: 'invocation' | 'turn' | 'self-review', args: string[], input = ''): string {
   if (!macDirectory) throw Error('Mac版のビルドが必要です');
   hashes ??= JSON.parse(readFileSync(join(macDirectory, 'manifest.json'), 'utf8'));
   const file = join(macDirectory, name);
@@ -40,4 +40,20 @@ export function turnDecision(finish: string | undefined, cancelled: boolean, cal
   const result = run('turn', [code, Number(cancelled), calls, Number(reporting)].map(String));
   if (!/^[0-4]\n$/.test(result)) throw Error('Lispect のターン判定が不正です');
   return (['error', 'interrupt', 'length', 'answer', 'execute'] as const)[Number(result)];
+}
+
+export type ReviewCheck = 'none' | 'passed' | 'uncertain';
+
+export function reviewDecision(single: boolean, check: ReviewCheck, checkedFix: boolean) {
+  if (!macDirectory) {
+    if (single && check === 'passed') return 'suite';
+    if (single && check === 'none' && checkedFix) return 'syntax';
+    return 'review';
+  }
+  try {
+    const result = run('self-review', [Number(single), ['none', 'passed', 'uncertain'].indexOf(check), Number(checkedFix)].map(String));
+    if (result === '1\n') return 'suite';
+    if (result === '2\n') return 'syntax';
+  } catch { /* An unavailable optimization must keep the original review. */ }
+  return 'review';
 }

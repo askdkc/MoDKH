@@ -10,7 +10,7 @@ import type { AgentMessage, Model, ModelEvent, ModelRequest, ProviderContinuatio
 import { ToolRegistry } from '../tools/registry.ts';
 import { restoreBrowseReceipt, unresolvedNotice } from './browse-receipts.ts';
 import { readOnlyBrowseAction, staleBrowseRef } from '../tools/browse-protocol.ts';
-import { SelfReview, type Verdict } from './self-review.ts';
+import { SelfReview, type SyntaxCheck, type Verdict } from './self-review.ts';
 import { Modulator } from './modulator.ts';
 import { createFileTool, editFileTool } from '../tools/edit.ts';
 import { readFileTool, readPageKey } from '../tools/files.ts';
@@ -30,6 +30,7 @@ export interface LoopHooks {
   /** Input passed to the adapter, not proof of provider receipt or memory application. */
   onModelRequest?(request: ModelRequest): void;
   onReconnect?(delayMs: number, attempt: number, status?: number): void;
+  onSelfReviewSkipped?(reason: 'suite' | 'syntax'): void;
   onSelfReview?(status: 'started' | Verdict['status']): void;
   onRecovery?(message: string): void;
   onReasoningLoopRetry?(): void;
@@ -80,7 +81,9 @@ export interface AgentLoopOptions {
   /** Opt in to one native edit -> foreground verification command per model response. */
   guardedEditCheck?: boolean;
   modulator?: boolean;
-  selfReview?: boolean;
+  selfReview?: boolean | 'adaptive';
+  /** Trusted, local syntax check for a complete replacement after FIX. */
+  checkReviewSyntax?: SyntaxCheck;
   /** Persist newly appended messages synchronously; failure prevents further effects. */
   checkpoint?(): void;
   /** Follow-ups are consumed only between complete assistant/tool exchanges. */
@@ -572,10 +575,13 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
           appendNotice(modulator.requestCheck());
           continue;
         }
-        if (review?.pending()) {
+        const pending = review?.pending() ? review : undefined;
+        const decision = pending && opts.selfReview === 'adaptive' ? pending.decision(opts.checkReviewSyntax) : 'review';
+        if (decision !== 'review') opts.hooks?.onSelfReviewSkipped?.(decision);
+        else if (pending) {
           opts.hooks?.onSelfReview?.('started');
           const followup = opts.followupSignal?.();
-          const verdict = await review.run({ model: opts.model, reasoning: opts.reasoning,
+          const verdict = await pending.run({ model: opts.model, reasoning: opts.reasoning,
             signal: followup ? AbortSignal.any([opts.signal, followup]) : opts.signal, onUsage: opts.hooks?.onUsage });
           if (opts.signal.aborted) return { outcome: 'interrupted' };
           opts.hooks?.onSelfReview?.(verdict.status);
@@ -733,7 +739,9 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
         const nativeCall = guarded ? { ...call, args: { ...call.args } } : call;
         if (guarded) delete nativeCall.args.if_edit_succeeds;
         candidate?.emit('unknown', 'dispatch_pending');
+        let exit: number | null | undefined;
         result = await opts.registry.executeOne(nativeCall, {
+          commandExit: code => { exit = code; },
           root: opts.root, signal: opts.signal,
           ...(candidate && { executionRecord: candidate }),
           approval: recoveredReceipts && call.name !== 'read_file'
@@ -747,7 +755,7 @@ async function runLoop(messages: AgentMessage[], opts: AgentLoopOptions): Promis
         ledger.set(call.id, { call, result });
         candidate?.returned(result);
         modulator?.observe(call, result);
-        review?.observe(call, result);
+        review?.observe(call, result, exit);
         stalls?.observe(call, result);
         repairs.observe(call, result);
         repeatedReads.observe(call, result);

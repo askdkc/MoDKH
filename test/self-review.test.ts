@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -102,4 +103,104 @@ test('Ollama review validates the structured verdict and stops after two revisio
     assert.equal(verdict.status, i ? 'unavailable' : 'fix');
     assert.equal(review.pending(), false);
   }
+});
+
+test('adaptive uses a current host exit only, never a transcript or an arbitrary shell success', () => {
+  const review = new SelfReview('update files');
+  function edit(path: string) {
+    review.observe({ id: 'c', name: 'edit_file', args: { path, old_string: 'a', new_string: 'b' } },
+      { callId: 'c', name: 'edit_file', status: 'ok', output: '', fileDigest: 'a'.repeat(64) });
+  }
+  function command(exit?: number | null, args = {}, status: 'ok' | 'error' = 'ok') {
+    review.observe({ id: 't', name: 'run_command', args: { command: 'npm test', ...args } },
+      { callId: 't', name: 'run_command', status, output: '[exit code: 0]' }, exit);
+    return review.decision();
+  }
+  command(0);
+  edit('app.ts');
+  assert.equal(review.decision(), 'review');
+  assert.equal(command(0), 'suite');
+  edit('app.ts');
+  assert.equal(review.decision(), 'review');
+  for (const exit of [1, null, undefined]) assert.equal(command(exit), 'review');
+  assert.equal(command(0, {}, 'error'), 'review');
+  for (const args of [{ run_in_background: true }, { cwd: 'elsewhere' }, { command: 'npm test || true' }]) {
+    assert.equal(command(0, args), 'review');
+  }
+  assert.equal(command(0, { command: 'node --test' }), 'suite');
+  edit('other.ts');
+  assert.equal(command(0), 'review');
+});
+
+for (const suite of [true, false]) {
+  test('adaptive loop skips only the expected review, suite=' + suite, async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-adaptive-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const skipped: string[] = [];
+    let turns = 0, reviews = 0;
+    const result = await runAgentLoop([{ role: 'user', content: 'create example.json' }], {
+      root, signal: new AbortController().signal, skills: false, modulator: true, selfReview: 'adaptive',
+      registry: new ToolRegistry([createFileTool, editFileTool, runCommandTool]),
+      approval: { async approve() { return true; } },
+      hooks: { onSelfReviewSkipped(reason) { skipped.push(reason); } },
+      model: { id: 'fixture/adaptive', async *stream(req): AsyncGenerator<ModelEvent> {
+        if (!req.tools.length) {
+          reviews++;
+          yield { type: 'text-delta', text: 'FIX: wrong value' };
+        } else if (++turns === 1) {
+          yield { type: 'tool-call', call: { id: 'c', name: 'create_file', args: { path: 'example.json', content: '1' } } };
+          if (suite) yield { type: 'tool-call', call: { id: 't', name: 'run_command', args: { command: 'node --test' } } };
+          yield { type: 'finish', stopReason: 'tool-calls' };
+          return;
+        } else if (turns === 3) {
+          yield { type: 'tool-call', call: { id: 'e', name: 'edit_file', args: { path: 'example.json', old_string: '1', new_string: '2' } } };
+          yield { type: 'finish', stopReason: 'tool-calls' };
+          return;
+        } else yield { type: 'text-delta', text: 'done' };
+        yield { type: 'finish', stopReason: 'stop' };
+      } },
+    });
+    assert.equal(result.outcome, 'complete');
+    assert.deepEqual(skipped, [suite ? 'suite' : 'syntax']);
+    assert.equal(reviews, suite ? 0 : 1);
+  });
+}
+
+test('secret task or later excluded edit blocks even a direct review request', async () => {
+  for (const task of ['sk-123456789012345678', 'update files']) {
+    const review = new SelfReview(task);
+    for (const path of task === 'update files' ? ['a.txt', '.env'] : ['a.txt']) {
+      review.observe({ id: path, name: 'create_file', args: { path, content: 'x' } },
+        { callId: path, name: 'create_file', status: 'ok', output: '', fileDigest: 'a'.repeat(64) });
+    }
+    let called = false;
+    assert.equal(review.pending(), false);
+    await review.run({ signal: new AbortController().signal,
+      model: { id: 'fixture/private', async *stream() { called = true; } } });
+    assert.equal(called, false);
+  }
+});
+
+test('syntax shortcut requires a finding and a complete, valid replacement', async () => {
+  const review = new SelfReview('change config');
+  function edit(source: string, written = source) {
+    review.observe({ id: 'e', name: 'edit_file', args: { path: 'config.json', old_string: '1', new_string: source } },
+      { callId: 'e', name: 'edit_file', status: 'ok', output: '', fileDigest: createHash('sha256').update(written).digest('hex') });
+  }
+  edit('1');
+  assert.equal(review.decision(), 'review');
+  await review.run({ signal: new AbortController().signal,
+    model: { id: 'fixture/json', async *stream(): AsyncGenerator<ModelEvent> {
+      yield { type: 'text-delta', text: 'FIX: wrong value' };
+      yield { type: 'finish', stopReason: 'stop' };
+    } } });
+  edit('2', '[2]');
+  assert.equal(review.decision(), 'review');
+  edit('[');
+  assert.equal(review.decision(), 'review');
+  edit('[2]');
+  assert.equal(review.decision(), 'syntax');
+  review.observe({ id: 't', name: 'run_command', args: { command: 'npm test' } },
+    { callId: 't', name: 'run_command', status: 'ok', output: '' }, 1);
+  assert.equal(review.decision(), 'review');
 });

@@ -8,7 +8,7 @@ const policies = ['acceptance', 'audit-policy', 'authorization', 'budget', 'capa
 const compiler = process.env.LISPECT || 'lispect';
 const mac = process.argv.includes('--mac');
 const destination = resolve(mac ? 'dist/mac' : process.env.MODKH_POLICY_DIR ?? 'dist/policies');
-if (mac) policies.push('turn');
+if (mac) policies.push('turn', 'self-review');
 const revision = process.env.REVIEWED_COMMIT;
 const hash = file => createHash('sha256').update(readFileSync(file)).digest('hex');
 if (revision !== undefined && !/^[0-9a-f]{40}$/.test(revision)) throw Error('Expected reviewed commit SHA');
@@ -16,7 +16,7 @@ if (process.argv.includes('--regression') && !revision) throw Error('REVIEWED_CO
 mkdirSync(destination, { recursive: true, mode: 0o700 });
 const manifest = {};
 for (const name of policies) {
-  const source = name === 'turn' ? 'native/mac/turn.lisp' : 'native/lispect/' + name + '.lisp';
+  const source = ['turn', 'self-review'].includes(name) ? 'native/mac/' + name + '.lisp' : 'native/lispect/' + name + '.lisp';
   const requirements = 'contracts/' + name + '.checks';
   const baseline = revision ? ['--baseline', revision] : ['--baseline-file', source];
   const report = JSON.parse(execFileSync(compiler, ['--json', 'validate', ...baseline, '--requirements', requirements, source],

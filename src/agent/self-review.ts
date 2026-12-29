@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { BUILTIN_DETECTORS } from '@pathguided/modulator/detectors';
 import { exclusionReason } from '../diff-review/redaction.ts';
+import { reviewDecision, type ReviewCheck } from '../mac.ts';
 import { findSecret } from '../memory/secrets.ts';
 import type { Model, ModelRequest, TokenUsage, ToolCall, ToolResult } from './types.ts';
 
@@ -14,6 +15,14 @@ interface ReviewOptions {
   onUsage?(usage: TokenUsage): void;
 }
 
+export type SyntaxCheck = (path: string, source: string) => boolean;
+
+function validJson(path: string, source: string) {
+  if (!path.endsWith('.json')) return false;
+  JSON.parse(source);
+  return true;
+}
+
 export type Verdict = { status: 'pass' | 'unavailable' } | { status: 'fix'; finding: string };
 
 // Snapshot only model-authored edits confirmed by native tools. Never read the
@@ -24,13 +33,27 @@ export class SelfReview {
   private bytes = 0;
   private attempted = new Set<string>();
   private revision = '';
+  private wholeFile?: { path: string; source: string };
+  private hadFinding = false;
+  private paths = new Set<string>();
+  private check: ReviewCheck = 'none';
 
   constructor(task: string) {
     this.task = task.trim();
     if (this.task.length > 6000 || findSecret(this.task)) this.task = '';
   }
 
-  observe(call: ToolCall, result: ToolResult) {
+  observe(call: ToolCall, result: ToolResult, exit?: number | null) {
+    if (result.status === 'unknown' || (result.status === 'ok' && !result.fileDigest
+      && (call.name === 'create_file' || call.name === 'edit_file'))) this.check = 'uncertain';
+    // Only native foreground completions have a host exit code. Never parse stdout.
+    if (call.name === 'run_command' && this.revision) {
+      const { command, cwd, run_in_background } = call.args;
+      this.check = result.status === 'ok' && exit === 0 && !run_in_background
+        && (cwd === undefined || cwd === '.') && (command === 'npm test' || command === 'node --test')
+        ? 'passed' : 'uncertain';
+      return;
+    }
     if (!this.task || result.status !== 'ok' || !result.fileDigest || this.attempted.size >= 2) return;
     const { path, content, old_string, new_string, additional_edits } = call.args;
     if (typeof path !== 'string' || !['edit_file', 'create_file'].includes(call.name)) return;
@@ -41,6 +64,11 @@ export class SelfReview {
       this.task = '';
       return;
     }
+    const source = call.name === 'create_file' ? content : new_string;
+    this.wholeFile = this.hadFinding && typeof source === 'string'
+      && createHash('sha256').update(source).digest('hex') === result.fileDigest ? { path, source } : undefined;
+    this.paths.add(path);
+    if (this.check === 'passed') this.check = 'none';
     this.edits.push(edit);
     this.revision = createHash('sha256').update(this.edits.join('\n')).digest('hex');
   }
@@ -51,7 +79,17 @@ export class SelfReview {
         observations: { git: { dirty: true, review_sha256: this.revision } } }).matched;
   }
 
+  decision(validate: SyntaxCheck = validJson) {
+    let checkedFix = false;
+    if (this.paths.size === 1 && this.check === 'none' && this.wholeFile) {
+      try { checkedFix = validate(this.wholeFile.path, this.wholeFile.source) === true; }
+      catch { /* Invalid or unsupported source keeps the second review. */ }
+    }
+    return reviewDecision(this.paths.size === 1, this.check, checkedFix);
+  }
+
   async run(opts: ReviewOptions): Promise<Verdict> {
+    if (!this.pending()) return { status: 'unavailable' };
     this.attempted.add(this.revision);
     const unavailable = { status: 'unavailable' } as const;
     const request: ModelRequest = {
@@ -82,6 +120,7 @@ export class SelfReview {
         if (text.trim() === 'PASS') return { status: 'pass' };
         const finding = /^FIX:\s*(.+)$/su.exec(text.trim())?.[1]?.trim();
         if (!finding || finding.length > 1000 || findSecret(finding)) return unavailable;
+        this.hadFinding = true;
         return { status: 'fix', finding };
       }
     } catch { /* A failed advisory review cannot invalidate completed work. */ }

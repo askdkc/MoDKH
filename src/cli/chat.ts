@@ -942,7 +942,7 @@ export async function runChat(opts: ChatOptions): Promise<void> {
         requireVisibleAnswer: !lisp && !workspaceCheck && !direct,
         ...(!lisp && !formalPlan && !workspaceCheck && !direct ? {
           modulator: process.env.MODKH_MODULATOR !== '0',
-          selfReview: process.env.MODKH_SELF_REVIEW === '1',
+          selfReview: process.env.MODKH_SELF_REVIEW === 'adaptive' ? 'adaptive' : process.env.MODKH_SELF_REVIEW === '1',
           continueText: true,
           recoverOutputLimit: () => ({ instruction: 'Your reply reached the output limit. Continue with one small outstanding action or a concise final answer. Use recorded results. Do not repeat completed or denied operations.' }),
         } : {}),

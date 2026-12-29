@@ -1,0 +1,7 @@
+(theorem skip-only-eligible)
+(case first ("1" "0" "0") "0\n")
+(case verified ("1" "1" "0") "1\n")
+(case repeat ("1" "0" "1") "2\n")
+(case uncertain ("1" "2" "1") "0\n")
+(case multiple ("0" "1" "1") "0\n")
+(mutant bypass gate 1 skip-only-eligible)

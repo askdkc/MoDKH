@@ -4,10 +4,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { runAgentLoop } from '../src/agent/loop.ts';
-import { ToolRegistry } from '../src/tools/registry.ts';
-import { createFileTool, editFileTool } from '../src/tools/edit.ts';
-import { runCommandTool } from '../src/tools/run.ts';
+const built = process.argv.includes('--dist');
+const [tree, ext] = built ? ['dist', 'js'] : ['src', 'ts'];
+const arms = process.argv.includes('--adaptive') ? [false, true, 'adaptive'] : [false, true];
+const { runAgentLoop } = await import(`../${tree}/agent/loop.${ext}`);
+const { ToolRegistry } = await import(`../${tree}/tools/registry.${ext}`);
+const { createFileTool, editFileTool } = await import(`../${tree}/tools/edit.${ext}`);
+const { runCommandTool } = await import(`../${tree}/tools/run.${ext}`);
 
 const cases = [
   ['Unsigned decimal integers from 0 through 255, no leading zeros.', ['0','9','10','99','100','249','250','255'], ['00','01','256','999','-1','1.0','']],
@@ -26,7 +29,7 @@ const endpoint = 'http://127.0.0.1:11434/api/';
 const installed = (await (await fetch(endpoint + 'tags')).json()).models.find(m => m.name === name);
 if (!installed) throw Error('Install ' + name + ' locally first');
 const options = { temperature: 0, seed: 42, num_ctx: 8192 };
-console.log(JSON.stringify({ name, digest: installed.digest, options, node: process.version }));
+console.log(JSON.stringify({ name, digest: installed.digest, options, node: process.version, tree, arms }));
 
 // Use native Ollama to pin sampling and turn off thinking for both arms.
 function localModel(stats) {
@@ -93,11 +96,17 @@ async function grade(pattern, yes, no) {
 async function trial(index, selfReview) {
   const [spec, yes, no] = cases[index];
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'modkh-regex-')));
-  const stats = { index, selfReview, requests: 0, input: 0, output: 0, review: [], denied: 0, retries: 0 };
+  const stats = { index, selfReview, requests: 0, input: 0, output: 0, review: [], skipped: [], denied: 0, retries: 0 };
   const start = performance.now();
   try {
     const messages = [{ role: 'user', content: 'Create pattern.txt containing only a JavaScript RegExp source (no flags, delimiters or comments) matching the entire string. ' + spec }];
     const result = await runAgentLoop(messages, {
+      // Compile only. The hidden examples stay in the post-trial grader.
+      checkReviewSyntax(file, source) {
+        if (file !== 'pattern.txt') return false;
+        new RegExp(source);
+        return true;
+      },
       root, model: localModel(stats), modulator: true, selfReview, skills: false, maxTurns: 7,
       system: 'Return JSON with one field pattern containing the complete regular expression. No explanation. If given feedback, return the corrected pattern or the original if already correct.',
       registry: new ToolRegistry([createFileTool, editFileTool, runCommandTool]),
@@ -106,7 +115,7 @@ async function trial(index, selfReview) {
         stats.denied++;
         return false;
       } },
-      hooks: { onSelfReview(s) { stats.review.push(s); }, onReconnect() { stats.retries++; } },
+      hooks: { onSelfReview(s) { stats.review.push(s); }, onSelfReviewSkipped(reason) { stats.skipped.push(reason); }, onReconnect() { stats.retries++; } },
       signal: AbortSignal.timeout(120000),
     });
     stats.ms = Math.round(performance.now() - start);
@@ -127,5 +136,6 @@ const warmup = await fetch(endpoint + 'generate', { method: 'POST',
 if (!warmup.ok) throw Error('warmup failed');
 await warmup.json();
 for (const i of cases.keys()) {
-  for (const enabled of i % 2 ? [true, false] : [false, true]) await trial(i, enabled);
+  const offset = i % arms.length;
+  for (const arm of [...arms.slice(offset), ...arms.slice(0, offset)]) await trial(i, arm);
 }
