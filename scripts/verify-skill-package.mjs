@@ -10,6 +10,14 @@ try {
   const packed = JSON.parse(execFileSync('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', directory, '--cache', path.join(directory, 'cache')], { encoding: 'utf8' }));
   execFileSync('tar', ['-xzf', path.join(directory, packed[0].filename), '-C', directory]);
   const base = path.join(directory, 'package');
+  // npm pack omits installed dependencies. Reuse only the runtime dependencies
+  // declared by the tarball, keeping the packaged code and skills isolated.
+  const manifest = JSON.parse(fs.readFileSync(path.join(base, 'package.json'), 'utf8'));
+  for (const name of Object.keys(manifest.dependencies)) {
+    const target = path.join(base, 'node_modules', name);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.symlinkSync(fs.realpathSync(path.join('node_modules', name)), target, 'junction');
+  }
   const load = file => import(pathToFileURL(path.join(base, 'dist', file)).href);
   const { verifyBundledSkills, bundledSkills, readBundledSkill } = await load('agent/bundled-skills.js');
   verifyBundledSkills();
